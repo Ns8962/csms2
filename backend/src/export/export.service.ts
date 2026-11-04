@@ -4,7 +4,7 @@ import {
   NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import type { Document } from 'mongodb';
+import { type Db, type Document, MongoServerError } from 'mongodb';
 import { AuditService } from '../audit/audit.service.js';
 import { ClinicConnectionService } from '../clinic/clinic-connection.service.js';
 import {
@@ -24,6 +24,8 @@ import {
   isMaxTimeExpired,
   MAX_COURSE_ROWS,
   MAX_EXPORT_ROWS,
+  POINTS_QUERY_TIMEOUT_MS,
+  pointOf,
   QUERY_TIMEOUT_MS,
   safeName,
   text,
@@ -55,6 +57,8 @@ interface CourseRow {
   treatment: string;
   expire: string;
   branch: string;
+  /** Loyalty-point balance of the patient (`points.total_point`); null when the patient has no points row. */
+  point: number | null;
 }
 
 export interface Branch {
@@ -84,6 +88,12 @@ export interface CoursesExportFile extends ExportFileBase {
   noTreatment: number;
   /** Active course purchases skipped because their bill is missing, so no branch can be shown (all-branches export only). */
   noBill: number;
+  /** Distinct patients (HN) behind the rows. */
+  patients: number;
+  /** Of those, how many have no points row in the clinic (point cell left blank). */
+  noPoint: number;
+  /** True when the point lookup was given up on (too slow, or refused by the clinic server): the point column is blank. */
+  pointUnavailable: boolean;
 }
 
 const DF_HEADERS = ['วันที่', 'แพทย์/เจ้าหน้าที่', 'รายการ', 'สาขา', 'DF'];
@@ -100,8 +110,12 @@ const COURSE_HEADERS = [
   'ชื่อรายการ',
   'วันหมดอายุ',
   'สาขา',
+  // Added after the CS script's own columns, at the end, so the existing columns keep their positions.
+  'Point คงเหลือ',
 ];
-const COURSE_WIDTHS = [14, 28, 34, 14, 20, 20, 14, 36, 14, 28];
+const COURSE_WIDTHS = [14, 28, 34, 14, 20, 20, 14, 36, 14, 28, 16];
+/** HNs per lookup in the points collection (one small query per chunk; points is keyed by hn with no index to rely on). */
+const POINTS_CHUNK = 10_000;
 
 type BranchFilter = ExportCoursesDto['branch'];
 
@@ -293,9 +307,9 @@ export class ExportService {
         sheet: 'คอร์สคงเหลือ',
         headers: COURSE_HEADERS,
         widths: COURSE_WIDTHS,
-        numberFormats: { 3: '#,##0.00', 4: '0.##', 5: '0.##' },
+        numberFormats: { 3: '#,##0.00', 4: '0.##', 5: '0.##', 10: '#,##0.##' },
         rows: rows.map(
-          (r): CellValue[] => [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch],
+          (r): CellValue[] => [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch, r.point],
         ),
       });
       const stamp = thaiDate(new Date()).split('/').reverse().join('-');
@@ -321,11 +335,25 @@ export class ExportService {
           unreadable,
           noTreatment,
           noBill: result.noBill,
+          patients: result.patients,
+          noPoint: result.noPoint,
+          pointUnavailable: result.pointUnavailable,
           file: filename,
         },
         requestIp: actor.requestIp,
       });
-      return { buffer, filename, rows: rows.length, courses: result.courses, unreadable, noTreatment, noBill: result.noBill };
+      return {
+        buffer,
+        filename,
+        rows: rows.length,
+        courses: result.courses,
+        unreadable,
+        noTreatment,
+        noBill: result.noBill,
+        patients: result.patients,
+        noPoint: result.noPoint,
+        pointUnavailable: result.pointUnavailable,
+      };
     });
   }
 
@@ -339,7 +367,14 @@ export class ExportService {
   private readCourseRows(
     dto: ExportCoursesDto,
     due: { from?: Date; toExclusive?: Date },
-  ): Promise<{ rows: CourseRow[]; courses: number; noBill: number }> {
+  ): Promise<{
+    rows: CourseRow[];
+    courses: number;
+    noBill: number;
+    patients: number;
+    noPoint: number;
+    pointUnavailable: boolean;
+  }> {
     const dueMatch =
       due.from || due.toExclusive
         ? { due_date: { ...(due.from ? { $gte: due.from } : {}), ...(due.toExclusive ? { $lt: due.toExclusive } : {}) } }
@@ -411,6 +446,7 @@ export class ExportService {
             treatment: text(doc.get_listheals?.name_th),
             expire: doc.due_date instanceof Date ? utcDayDashed(doc.due_date) : '',
             branch: text(doc.get_bill?.branch_name),
+            point: null,
           });
         }
       } catch (err) {
@@ -452,7 +488,55 @@ export class ExportService {
           if (!isMaxTimeExpired(err)) throw err;
         }
       }
-      return { rows, courses: courseIds.size, noBill };
+
+      // Loyalty points: one lookup per 10,000 patients, never one per row (points is small but has no hn index to rely on).
+      const hns = [...new Set(rows.map((r) => r.hn).filter((hn) => hn !== ''))];
+      const { points, unavailable } = await this.readPoints(db, hns);
+      for (const row of rows) row.point = points.get(row.hn) ?? null;
+      return {
+        rows,
+        courses: courseIds.size,
+        noBill,
+        patients: hns.length,
+        noPoint: hns.filter((hn) => !points.has(hn)).length,
+        pointUnavailable: unavailable,
+      };
     });
+  }
+
+  /**
+   * Loyalty-point balance by HN, from the `points` collection (`total_point`, a Decimal128). A patient can have more
+   * than one points row (seen on live data: usually duplicates with the same balance, occasionally differing after a
+   * clear); the one with the newest `updated_at` is the current balance, so the rows are sorted newest first and the
+   * first value per HN is kept. A balance can be negative or zero, both of which are real and shown as-is.
+   * This is a side note of the report: if the clinic server refuses the query or is too slow (time limit, sort memory,
+   * no permission) the report still goes out with a blank point column and the caller says so. A dropped connection is
+   * not caught here: `clinic.run` turns it into the usual "cannot connect" answer.
+   */
+  private async readPoints(db: Db, hns: string[]): Promise<{ points: Map<string, number>; unavailable: boolean }> {
+    const points = new Map<string, number>();
+    for (let i = 0; i < hns.length; i += POINTS_CHUNK) {
+      const cursor = db.collection(COLLECTIONS.points).aggregate(
+        [
+          { $match: { hn: { $in: hns.slice(i, i + POINTS_CHUNK) } } },
+          { $project: { hn: 1, total_point: 1, updated_at: 1 } },
+          { $sort: { updated_at: -1, _id: -1 } },
+        ],
+        { maxTimeMS: POINTS_QUERY_TIMEOUT_MS },
+      );
+      try {
+        for await (const doc of cursor) {
+          if (typeof doc.hn !== 'string' || points.has(doc.hn)) continue;
+          const value = pointOf(doc.total_point);
+          if (value !== null) points.set(doc.hn, value);
+        }
+      } catch (err) {
+        if (err instanceof MongoServerError) return { points: new Map(), unavailable: true };
+        throw err;
+      } finally {
+        await cursor.close().catch(() => undefined);
+      }
+    }
+    return { points, unavailable: false };
   }
 }

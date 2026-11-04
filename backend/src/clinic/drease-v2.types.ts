@@ -27,6 +27,8 @@ export const COLLECTIONS = {
   doctorBills: 'doctorbills',
   courseBills: 'course_bills',
   listHeals: 'listheals',
+  /** Loyalty points keyed by `hn`. `total_point` (Decimal128) is the current balance. Almost one row per HN. */
+  points: 'points',
 } as const;
 
 export interface BillListItem {

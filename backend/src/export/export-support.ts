@@ -13,6 +13,8 @@ export const MAX_EXPORT_ROWS = 50_000;
 export const MAX_COURSE_ROWS = 30_000;
 /** Clinic databases are live systems: never let one export run for long on them. */
 export const QUERY_TIMEOUT_MS = 45_000;
+/** The point-balance lookup is a side note of the course report: a short limit, and the report still goes out if it is exceeded. */
+export const POINTS_QUERY_TIMEOUT_MS = 15_000;
 /** MongoDB error code MaxTimeMSExpired. */
 const MAX_TIME_EXPIRED = 50;
 /** Exports building at the same moment (each holds its rows and the zipped file in memory). */
@@ -31,6 +33,19 @@ export const text = (v: unknown): string =>
  */
 export function amountOf(value: unknown): number | null {
   if (value === null || value === undefined) return 0;
+  const d = toDecimal(value);
+  if (!d) return null;
+  const n = Number(d.toString());
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+/**
+ * A loyalty-point balance as a number: reads a Decimal128, a finite number or a numeric string (the balance can be
+ * negative or zero, both kept). Anything else, or a non-finite value, gives null so the cell is left blank rather than
+ * a made-up 0. Rounded to two decimals, as points can be fractional.
+ */
+export function pointOf(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
   const d = toDecimal(value);
   if (!d) return null;
   const n = Number(d.toString());

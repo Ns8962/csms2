@@ -62,6 +62,9 @@ export class ExportController {
       'X-Export-Unreadable': String(file.unreadable),
       'X-Export-No-Treatment': String(file.noTreatment),
       'X-Export-No-Bill': String(file.noBill),
+      'X-Export-Patients': String(file.patients),
+      'X-Export-No-Point': String(file.noPoint),
+      'X-Export-Point-Unavailable': file.pointUnavailable ? '1' : '0',
     });
     return new StreamableFile(file.buffer);
   }
