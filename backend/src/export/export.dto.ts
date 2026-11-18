@@ -5,6 +5,7 @@ import { trim } from '../common/validation.js';
 
 const DATE_INVALID = 'วันที่ไม่ถูกต้อง';
 const BRANCH_INVALID = 'สาขาไม่ถูกต้อง กรุณาเลือกสาขาใหม่';
+const HN_INVALID = 'HN ไม่ถูกต้อง กรุณาตรวจสอบ';
 
 /**
  * POST /export/df: doctor-fee rows created between two calendar days, both included,
@@ -73,4 +74,11 @@ export class ExportCoursesDto extends ClinicIpDto {
   @IsString({ message: DATE_INVALID })
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: DATE_INVALID })
   due_to?: string;
+
+  /** One or more HNs (separated by space, comma or new line) to export only those patients; leave out for everyone. */
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString({ message: HN_INVALID })
+  @MaxLength(4000, { message: HN_INVALID })
+  hn?: string;
 }

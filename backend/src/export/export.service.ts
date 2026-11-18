@@ -24,6 +24,7 @@ import {
   isMaxTimeExpired,
   MAX_COURSE_ROWS,
   MAX_EXPORT_ROWS,
+  parseHnList,
   POINTS_QUERY_TIMEOUT_MS,
   pointOf,
   QUERY_TIMEOUT_MS,
@@ -291,9 +292,13 @@ export class ExportService {
     if (typeof due === 'string') {
       throw new BadRequestException({ success: false, message: due });
     }
+    const hns = parseHnList(dto.hn);
+    if (typeof hns === 'string') {
+      throw new BadRequestException({ success: false, message: hns });
+    }
 
     return this.slots.run(async () => {
-      const result = await this.readCourseRows(dto, due);
+      const result = await this.readCourseRows(dto, due, hns);
       const { rows } = result;
       if (rows.length === 0) {
         throw new NotFoundException({
@@ -313,7 +318,9 @@ export class ExportService {
         ),
       });
       const stamp = thaiDate(new Date()).split('/').reverse().join('-');
-      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}_${stamp}.xlsx`;
+      // One patient: the HN is in the name; several: only how many (a long list would make a long file name).
+      const hnPart = hns.length === 0 ? '' : hns.length === 1 ? `_HN-${safeName(hns[0] ?? '').slice(0, 30)}` : `_HN-${hns.length}patients`;
+      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}${safeName(hnPart)}_${stamp}.xlsx`;
       const unreadable = rows.filter((r) => r.price === null).length;
       const noTreatment = rows.filter((r) => r.code === '' && r.treatment === '').length;
 
@@ -330,6 +337,7 @@ export class ExportService {
           branch_name: dto.branch?.name ?? null,
           due_from: dto.due_from ?? null,
           due_to: dto.due_to ?? null,
+          hn_filter_count: hns.length,
           rows: rows.length,
           courses: result.courses,
           unreadable,
@@ -367,6 +375,7 @@ export class ExportService {
   private readCourseRows(
     dto: ExportCoursesDto,
     due: { from?: Date; toExclusive?: Date },
+    hnFilter: string[],
   ): Promise<{
     rows: CourseRow[];
     courses: number;
@@ -379,6 +388,8 @@ export class ExportService {
       due.from || due.toExclusive
         ? { due_date: { ...(due.from ? { $gte: due.from } : {}), ...(due.toExclusive ? { $lt: due.toExclusive } : {}) } }
         : {};
+    // Patients asked for by HN: matched exactly as stored, in the first stage so the rest of the pipeline only sees them.
+    const hnMatch = hnFilter.length > 0 ? { 'data_hn.hn': { $in: hnFilter } } : {};
     // Code and name must both match as stored. An empty name stands for bills that have no branch name at all.
     const branch = dto.branch;
     const branchMatch = branch
@@ -395,7 +406,7 @@ export class ExportService {
     return this.clinic.run(dto.ip, async (db) => {
       const courseBills = db.collection(COLLECTIONS.courseBills);
       const pipeline: Document[] = [
-        { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch } },
+        { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch, ...hnMatch } },
         { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'get_bill' } },
         { $unwind: '$get_bill' },
         ...branchMatch,
@@ -474,7 +485,7 @@ export class ExportService {
           const orphans = await courseBills
             .aggregate(
               [
-                { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch } },
+                { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch, ...hnMatch } },
                 { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'b' } },
                 { $match: { b: { $size: 0 } } },
                 { $count: 'n' },

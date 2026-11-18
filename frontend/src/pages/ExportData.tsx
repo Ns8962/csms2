@@ -310,6 +310,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
   const [branch, setBranch] = useState('') // '' = all branches, else branchValue()
   const [dueFrom, setDueFrom] = useState('')
   const [dueTo, setDueTo] = useState('')
+  const [hn, setHn] = useState('') // '' = every patient; else one or more HNs separated by space, comma or new line
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
 
@@ -360,6 +361,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                 ...(picked ? { branch: { code: picked[0], name: picked[1] } } : {}),
                 due_from: dueFrom,
                 due_to: dueTo,
+                hn,
               },
               `Courses_${ip}.xlsx`,
             ),
@@ -449,6 +451,25 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                   ))}
               </select>
             )}
+          </div>
+
+          <div className="mb-4">
+            <label htmlFor="export-hn" className="block text-gray-300 text-sm font-medium mb-2">
+              HN (ไม่บังคับ)
+            </label>
+            <textarea
+              id="export-hn"
+              value={hn}
+              rows={2}
+              maxLength={4000}
+              placeholder="เว้นว่าง = ทุกคน · ใส่ได้หลาย HN คั่นด้วยเว้นวรรค จุลภาค หรือขึ้นบรรทัดใหม่"
+              onChange={(e) => {
+                setHn(e.target.value)
+                setOutcome(null)
+              }}
+              className={`${FIELD} resize-y`}
+            />
+            <p className="mt-1 text-xs text-gray-500">ต้องพิมพ์ HN ให้ตรงกับในระบบทุกตัวอักษร (รวมเลข 0 นำหน้า) · ใส่ได้ไม่เกิน 100 HN</p>
           </div>
 
           <details className="group mb-4 max-w-xl">
