@@ -20,6 +20,11 @@ export const DOCTOR_BILL_ACTIVE = 'active';
 
 /** `course_bills.status`: only "active" course purchases are reported (live data also has "inactive", "expire" and the misspelt "exprie"). */
 export const COURSE_BILL_ACTIVE = 'active';
+/**
+ * `course_bills.status` of a course whose validity ran out ("exprie" is a misspelling that exists in live data).
+ * Not the same as "inactive", which on live data is mostly a cancelled course (its bill deleted or missing).
+ */
+export const COURSE_BILL_EXPIRED = ['expire', 'exprie'] as const;
 
 export const COLLECTIONS = {
   bills: 'bills',

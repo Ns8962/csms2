@@ -292,6 +292,14 @@ function ExportDf({ onBack }: { onBack: () => void }) {
   )
 }
 
+/** Which courses the export covers. Same values as the backend's `course_scope`. */
+type CourseScope = 'active' | 'active_expired' | 'all'
+const COURSE_SCOPES: { value: CourseScope; label: string }[] = [
+  { value: 'active', label: 'ที่ยังใช้งานอยู่' },
+  { value: 'active_expired', label: 'ที่ยังใช้งานอยู่ + หมดอายุแล้ว' },
+  { value: 'all', label: 'ทั้งหมด (รวมหมดอายุและที่ไม่ใช้งาน/ยกเลิก)' },
+]
+
 type BranchState =
   | { kind: 'idle' }
   | { kind: 'loading' }
@@ -311,6 +319,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
   const [dueFrom, setDueFrom] = useState('')
   const [dueTo, setDueTo] = useState('')
   const [hn, setHn] = useState('') // '' = every patient; else one or more HNs separated by space, comma or new line
+  const [scope, setScope] = useState<CourseScope>('active')
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
 
@@ -362,6 +371,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                 due_from: dueFrom,
                 due_to: dueTo,
                 hn,
+                course_scope: scope,
               },
               `Courses_${ip}.xlsx`,
             ),
@@ -403,7 +413,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
       <PageHeader
         icon={Ticket}
         title="Export คอร์สคงเหลือ"
-        description="ดาวน์โหลดคอร์สที่ลูกค้ายังใช้งานอยู่ของสาขา (หนึ่งแถวต่อหนึ่งรายการรักษาในคอร์ส) เป็นไฟล์ Excel (.xlsx)"
+        description="ดาวน์โหลดคอร์สของลูกค้าในสาขา (หนึ่งแถวต่อหนึ่งรายการรักษาในคอร์ส) เป็นไฟล์ Excel (.xlsx) เลือกได้ว่าเอาเฉพาะที่ยังใช้งานอยู่ หรือรวมที่หมดอายุแล้วด้วย"
       />
       <div className="mb-4">
         <IpPicker ip={ip} setIp={changeIp} />
@@ -450,6 +460,33 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                     </option>
                   ))}
               </select>
+            )}
+          </div>
+
+          <div className="mb-4">
+            <label htmlFor="export-scope" className="block text-gray-300 text-sm font-medium mb-2">
+              สถานะคอร์ส
+            </label>
+            <select
+              id="export-scope"
+              value={scope}
+              onChange={(e) => {
+                setScope(e.target.value as CourseScope)
+                setOutcome(null)
+              }}
+              className={FIELD}
+            >
+              {COURSE_SCOPES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            {scope !== 'active' && (
+              <p className="mt-1 text-xs text-gray-500">
+                ไฟล์จะมีคอลัมน์ &quot;สถานะคอร์ส&quot; ต่อท้ายตาราง
+                {scope === 'all' && ' · "ไม่ใช้งาน (inactive)" ส่วนใหญ่คือคอร์สที่ถูกยกเลิก (บิลถูกลบหรือไม่มีบิล)'}
+              </p>
             )}
           </div>
 

@@ -1,11 +1,15 @@
 import { Transform, Type } from 'class-transformer';
-import { IsObject, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { IsIn, IsObject, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
 import { ClinicIpDto } from '../clinic/clinic-ip.dto.js';
 import { trim } from '../common/validation.js';
 
 const DATE_INVALID = 'วันที่ไม่ถูกต้อง';
 const BRANCH_INVALID = 'สาขาไม่ถูกต้อง กรุณาเลือกสาขาใหม่';
 const HN_INVALID = 'HN ไม่ถูกต้อง กรุณาตรวจสอบ';
+const SCOPE_INVALID = 'ตัวเลือกสถานะคอร์สไม่ถูกต้อง';
+
+export const COURSE_SCOPES = ['active', 'active_expired', 'all'] as const;
+export type CourseScope = (typeof COURSE_SCOPES)[number];
 
 /**
  * POST /export/df: doctor-fee rows created between two calendar days, both included,
@@ -81,4 +85,13 @@ export class ExportCoursesDto extends ClinicIpDto {
   @IsString({ message: HN_INVALID })
   @MaxLength(4000, { message: HN_INVALID })
   hn?: string;
+
+  /**
+   * Which courses: `active` (default, still in use), `active_expired` (in use plus expired), `all` (every status,
+   * which also brings in cancelled courses). With anything but `active` the file gets a "สถานะคอร์ส" column.
+   */
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsIn(COURSE_SCOPES, { message: SCOPE_INVALID })
+  course_scope?: CourseScope;
 }

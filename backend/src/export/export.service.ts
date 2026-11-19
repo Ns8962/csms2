@@ -10,11 +10,12 @@ import { ClinicConnectionService } from '../clinic/clinic-connection.service.js'
 import {
   COLLECTIONS,
   COURSE_BILL_ACTIVE,
+  COURSE_BILL_EXPIRED,
   DOCTOR_BILL_ACTIVE,
 } from '../clinic/drease-v2.types.js';
 import type { Actor } from '../common/auth/auth-user.js';
 import { parseDfRange, parseDueRange, thaiDate, utcDayDashed } from './df-range.js';
-import type { ExportBranchesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
+import type { CourseScope, ExportBranchesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
 import {
   amountOf,
   buildXlsx,
@@ -60,6 +61,8 @@ interface CourseRow {
   branch: string;
   /** Loyalty-point balance of the patient (`points.total_point`); null when the patient has no points row. */
   point: number | null;
+  /** `course_bills.status` as stored (shown in the file only when the export covers more than active courses). */
+  status: string;
 }
 
 export interface Branch {
@@ -117,6 +120,24 @@ const COURSE_HEADERS = [
 const COURSE_WIDTHS = [14, 28, 34, 14, 20, 20, 14, 36, 14, 28, 16];
 /** HNs per lookup in the points collection (one small query per chunk; points is keyed by hn with no index to rely on). */
 const POINTS_CHUNK = 10_000;
+/** Column added at the end when the export covers more than the active courses. */
+const COURSE_STATUS_HEADER = 'สถานะคอร์ส';
+
+/** Which `course_bills.status` values a scope covers; `all` has no status condition at all. */
+const statusMatchOf = (scope: CourseScope): Document =>
+  scope === 'all'
+    ? {}
+    : scope === 'active_expired'
+      ? { status: { $in: [COURSE_BILL_ACTIVE, ...COURSE_BILL_EXPIRED] } }
+      : { status: COURSE_BILL_ACTIVE };
+
+/** The stored status in words; a value this tool does not know is shown as stored. */
+function statusLabel(status: string): string {
+  if (status === COURSE_BILL_ACTIVE) return 'ใช้งานอยู่';
+  if ((COURSE_BILL_EXPIRED as readonly string[]).includes(status)) return 'หมดอายุ';
+  if (status === 'inactive') return 'ไม่ใช้งาน (inactive)';
+  return status;
+}
 
 type BranchFilter = ExportCoursesDto['branch'];
 
@@ -297,30 +318,36 @@ export class ExportService {
       throw new BadRequestException({ success: false, message: hns });
     }
 
+    const scope: CourseScope = dto.course_scope ?? 'active';
+    // The status column is only worth having when the file can hold more than one kind of course.
+    const withStatus = scope !== 'active';
+
     return this.slots.run(async () => {
-      const result = await this.readCourseRows(dto, due, hns);
+      const result = await this.readCourseRows(dto, due, hns, scope);
       const { rows } = result;
       if (rows.length === 0) {
         throw new NotFoundException({
           success: false,
           code: 'NO_DATA',
-          message: 'ไม่พบคอร์สที่ยังใช้งานอยู่ตามเงื่อนไขที่เลือก',
+          message: withStatus ? 'ไม่พบคอร์สตามเงื่อนไขที่เลือก' : 'ไม่พบคอร์สที่ยังใช้งานอยู่ตามเงื่อนไขที่เลือก',
         });
       }
 
       const buffer = await buildXlsx({
         sheet: 'คอร์สคงเหลือ',
-        headers: COURSE_HEADERS,
-        widths: COURSE_WIDTHS,
+        headers: withStatus ? [...COURSE_HEADERS, COURSE_STATUS_HEADER] : COURSE_HEADERS,
+        widths: withStatus ? [...COURSE_WIDTHS, 20] : COURSE_WIDTHS,
         numberFormats: { 3: '#,##0.00', 4: '0.##', 5: '0.##', 10: '#,##0.##' },
-        rows: rows.map(
-          (r): CellValue[] => [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch, r.point],
-        ),
+        rows: rows.map((r): CellValue[] => {
+          const cells: CellValue[] = [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch, r.point];
+          return withStatus ? [...cells, statusLabel(r.status)] : cells;
+        }),
       });
       const stamp = thaiDate(new Date()).split('/').reverse().join('-');
       // One patient: the HN is in the name; several: only how many (a long list would make a long file name).
       const hnPart = hns.length === 0 ? '' : hns.length === 1 ? `_HN-${safeName(hns[0] ?? '').slice(0, 30)}` : `_HN-${hns.length}patients`;
-      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}${safeName(hnPart)}_${stamp}.xlsx`;
+      const scopePart = scope === 'all' ? '_all-status' : scope === 'active_expired' ? '_incl-expired' : '';
+      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}${safeName(hnPart)}${scopePart}_${stamp}.xlsx`;
       const unreadable = rows.filter((r) => r.price === null).length;
       const noTreatment = rows.filter((r) => r.code === '' && r.treatment === '').length;
 
@@ -338,6 +365,7 @@ export class ExportService {
           due_from: dto.due_from ?? null,
           due_to: dto.due_to ?? null,
           hn_filter_count: hns.length,
+          course_scope: scope,
           rows: rows.length,
           courses: result.courses,
           unreadable,
@@ -376,6 +404,7 @@ export class ExportService {
     dto: ExportCoursesDto,
     due: { from?: Date; toExclusive?: Date },
     hnFilter: string[],
+    scope: CourseScope,
   ): Promise<{
     rows: CourseRow[];
     courses: number;
@@ -390,6 +419,7 @@ export class ExportService {
         : {};
     // Patients asked for by HN: matched exactly as stored, in the first stage so the rest of the pipeline only sees them.
     const hnMatch = hnFilter.length > 0 ? { 'data_hn.hn': { $in: hnFilter } } : {};
+    const statusMatch = statusMatchOf(scope);
     // Code and name must both match as stored. An empty name stands for bills that have no branch name at all.
     const branch = dto.branch;
     const branchMatch = branch
@@ -406,7 +436,7 @@ export class ExportService {
     return this.clinic.run(dto.ip, async (db) => {
       const courseBills = db.collection(COLLECTIONS.courseBills);
       const pipeline: Document[] = [
-        { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch, ...hnMatch } },
+        { $match: { ...statusMatch, ...dueMatch, ...hnMatch } },
         { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'get_bill' } },
         { $unwind: '$get_bill' },
         ...branchMatch,
@@ -414,6 +444,7 @@ export class ExportService {
         {
           $project: {
             price_of_course: 1,
+            status: 1,
             name: 1,
             data_hn: 1,
             due_date: 1,
@@ -428,6 +459,7 @@ export class ExportService {
         {
           $project: {
             price_of_course: 1,
+            status: 1,
             name: 1,
             data_hn: 1,
             due_date: 1,
@@ -458,6 +490,7 @@ export class ExportService {
             expire: doc.due_date instanceof Date ? utcDayDashed(doc.due_date) : '',
             branch: text(doc.get_bill?.branch_name),
             point: null,
+            status: text(doc.status),
           });
         }
       } catch (err) {
@@ -485,7 +518,7 @@ export class ExportService {
           const orphans = await courseBills
             .aggregate(
               [
-                { $match: { status: COURSE_BILL_ACTIVE, ...dueMatch, ...hnMatch } },
+                { $match: { ...statusMatch, ...dueMatch, ...hnMatch } },
                 { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'b' } },
                 { $match: { b: { $size: 0 } } },
                 { $count: 'n' },
