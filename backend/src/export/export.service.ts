@@ -7,6 +7,7 @@ import {
 import { type Db, type Document, MongoServerError } from 'mongodb';
 import { AuditService } from '../audit/audit.service.js';
 import { ClinicConnectionService } from '../clinic/clinic-connection.service.js';
+import { ClinicPatientsService } from '../clinic/clinic-patients.service.js';
 import {
   COLLECTIONS,
   COURSE_BILL_ACTIVE,
@@ -100,6 +101,10 @@ export interface CoursesExportFile extends ExportFileBase {
   noPoint: number;
   /** True when the point lookup was given up on (too slow, or refused by the clinic server): the point column is blank. */
   pointUnavailable: boolean;
+  /** Of the patients, how many have no usable phone number in patient.Tel (blank cell). */
+  noPhone: number;
+  /** `ok`, or why the phone column is blank for everyone: the clinic MySQL could not be read, or it is not set up. */
+  phoneStatus: 'ok' | 'failed' | 'not_configured';
 }
 
 const DF_HEADERS = ['วันที่', 'แพทย์/เจ้าหน้าที่', 'รายการ', 'สาขา', 'DF'];
@@ -118,8 +123,10 @@ const COURSE_HEADERS = [
   'สาขา',
   // Added after the CS script's own columns, at the end, so the existing columns keep their positions.
   'Point คงเหลือ',
+  // From the clinic's MySQL (patient.Tel). Always present; blank when it cannot be read.
+  'เบอร์โทร',
 ];
-const COURSE_WIDTHS = [14, 28, 34, 14, 20, 20, 14, 36, 14, 28, 16];
+const COURSE_WIDTHS = [14, 28, 34, 14, 20, 20, 14, 36, 14, 28, 16, 16];
 /** HNs per lookup in the points collection (one small query per chunk; points is keyed by hn with no index to rely on). */
 const POINTS_CHUNK = 10_000;
 /** Column added at the end when the export covers more than the active courses. */
@@ -187,6 +194,7 @@ export class ExportService {
 
   constructor(
     private readonly clinic: ClinicConnectionService,
+    private readonly patients: ClinicPatientsService,
     private readonly audit: AuditService,
   ) {}
 
@@ -390,13 +398,23 @@ export class ExportService {
         });
       }
 
+      // Phone numbers from the clinic's MySQL (patient.Tel). A side note of the report: when it cannot be read the file
+      // still goes out with a blank phone column, and the page says why.
+      const patientHns = [...new Set(rows.map((r) => r.hn).filter((hn) => hn !== ''))];
+      const lookup = await this.patients.phonesByHn(dto.ip, patientHns);
+      const phones = lookup.status === 'ok' ? lookup.phones : new Map<string, string>();
+      const phoneStatus = lookup.status;
+      const noPhone = patientHns.filter((hn) => !phones.has(hn)).length;
+
       const buffer = await buildXlsx({
         sheet: 'คอร์สคงเหลือ',
         headers: withStatus ? [...COURSE_HEADERS, COURSE_STATUS_HEADER] : COURSE_HEADERS,
         widths: withStatus ? [...COURSE_WIDTHS, 20] : COURSE_WIDTHS,
+        // Index 11 (เบอร์โทร) has no number format: its cells are text.
         numberFormats: { 3: '#,##0.00', 4: '0.##', 5: '0.##', 10: '#,##0.##' },
         rows: rows.map((r): CellValue[] => {
-          const cells: CellValue[] = [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch, r.point];
+          // The phone is text (never a number), so the leading 0 survives.
+          const cells: CellValue[] = [r.hn, r.patient, r.course, r.price, r.total, r.remaining, r.code, r.treatment, r.expire, r.branch, r.point, phones.get(r.hn) ?? ''];
           return withStatus ? [...cells, statusLabel(r.status)] : cells;
         }),
       });
@@ -434,6 +452,8 @@ export class ExportService {
           patients: result.patients,
           noPoint: result.noPoint,
           pointUnavailable: result.pointUnavailable,
+          noPhone,
+          phoneStatus,
           file: filename,
         },
         requestIp: actor.requestIp,
@@ -449,6 +469,8 @@ export class ExportService {
         patients: result.patients,
         noPoint: result.noPoint,
         pointUnavailable: result.pointUnavailable,
+        noPhone,
+        phoneStatus,
       };
     });
   }

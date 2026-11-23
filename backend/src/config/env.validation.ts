@@ -68,6 +68,32 @@ export class EnvironmentVariables {
   @Max(60000)
   CLINIC_CONNECT_TIMEOUT_MS = 5000;
 
+  /**
+   * Patient phone numbers (patient.Tel) live in each clinic server's own MySQL, which only accepts its root account
+   * from the server itself. CSMS reaches it the way Navicat's SSH tab does: SSH into the clinic server, then MySQL on
+   * 127.0.0.1 there. Leave these empty to export without phone numbers (the column stays blank and the page says so).
+   */
+  @IsOptional()
+  @IsString()
+  CLINIC_SSH_USER?: string;
+
+  @IsOptional()
+  @IsString()
+  CLINIC_SSH_PASSWORD?: string;
+
+  @IsOptional()
+  @IsString()
+  CLINIC_MYSQL_USER?: string;
+
+  @IsOptional()
+  @IsString()
+  CLINIC_MYSQL_PASSWORD?: string;
+
+  /** DreaseV2 MySQL database on each clinic server (the one with the `patient` table). */
+  @IsString()
+  @IsNotEmpty()
+  CLINIC_MYSQL_DB = 'dms_doctoreasetemporary';
+
   /** Google Sheet CSV export URL (or a JSON endpoint returning {list:[{ip,label}]}) for "refresh IP list". */
   @IsOptional()
   @IsString()

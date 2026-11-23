@@ -74,6 +74,9 @@ export class ExportController {
       'X-Export-Patients': String(file.patients),
       'X-Export-No-Point': String(file.noPoint),
       'X-Export-Point-Unavailable': file.pointUnavailable ? '1' : '0',
+      'X-Export-No-Phone': String(file.noPhone),
+      'X-Export-Phone-Unavailable': file.phoneStatus === 'failed' ? '1' : '0',
+      'X-Export-Phone-Not-Configured': file.phoneStatus === 'not_configured' ? '1' : '0',
     });
     return new StreamableFile(file.buffer);
   }

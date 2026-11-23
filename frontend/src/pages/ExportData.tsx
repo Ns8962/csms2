@@ -565,6 +565,15 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
             if (res.extra['no-treatment']) {
               notes.push(`${res.extra['no-treatment']} แถวหารายการรักษา (listheals) ไม่พบ (รหัสและชื่อรายการเว้นว่างไว้)`)
             }
+            if (res.extra['phone-not-configured']) {
+              notes.push('ยังไม่ได้ตั้งค่าการเชื่อมต่อฐานข้อมูลผู้ป่วย (MySQL) ของสาขา ช่องเบอร์โทรจึงเว้นว่างทั้งหมด')
+            } else if (res.extra['phone-unavailable']) {
+              notes.push('ดึงเบอร์โทรจากเครื่องสาขาไม่สำเร็จ (เชื่อมต่อ SSH หรือ MySQL ของสาขาไม่ได้) ช่องเบอร์โทรจึงเว้นว่างทั้งหมด')
+            } else if (res.extra['no-phone']) {
+              notes.push(
+                `ผู้ป่วย ${res.extra['no-phone'].toLocaleString('en-US')} จาก ${(res.extra.patients ?? 0).toLocaleString('en-US')} คน ไม่มีเบอร์โทรในทะเบียนผู้ป่วย (เว้นว่างไว้ในไฟล์)`,
+              )
+            }
             if (res.extra['point-unavailable']) {
               notes.push('ดึง Point คงเหลือไม่สำเร็จ (เครื่องสาขาไม่ตอบทันเวลา) ช่อง Point คงเหลือจึงเว้นว่างทั้งหมด')
             } else if (res.extra['no-point']) {
@@ -723,8 +732,10 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
             onRetry={() => void loadCourseNames(scope)}
           />
 
-          <p className="mb-1 text-xs text-gray-500">รองรับสูงสุด 30,000 แถวต่อไฟล์ · ไฟล์มีชื่อและ HN ของผู้ป่วย โปรดเก็บรักษาข้อมูลอย่างระมัดระวัง</p>
-          <p className="mb-4 text-xs text-gray-500">คอลัมน์สุดท้ายคือ Point คงเหลือของผู้ป่วย (total_point) ผู้ป่วยที่ไม่มีข้อมูล Point จะเว้นว่าง</p>
+          <p className="mb-1 text-xs text-gray-500">รองรับสูงสุด 30,000 แถวต่อไฟล์ · ไฟล์มีชื่อ HN และเบอร์โทรของผู้ป่วย โปรดเก็บรักษาข้อมูลอย่างระมัดระวัง</p>
+          <p className="mb-4 text-xs text-gray-500">
+            คอลัมน์ Point คงเหลือ (total_point) และเบอร์โทร (จากทะเบียนผู้ป่วย patient.Tel) ผู้ป่วยที่ไม่มีข้อมูลจะเว้นว่าง
+          </p>
           <DownloadButton onClick={run} busy={busy} />
         </>
       ) : (
