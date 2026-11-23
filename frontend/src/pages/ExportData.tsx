@@ -14,14 +14,14 @@ import {
   Ticket,
   TriangleAlert,
 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { api, download, type DownloadResult } from '../api.ts'
 import { IconInput } from '../components/IconInput.tsx'
 import { IpPicker } from '../components/IpPicker.tsx'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { ServerStatus } from '../components/ServerStatus.tsx'
 import { useServerCheck } from '../hooks/useServerCheck.ts'
-import type { ExportBranch, ExportBranchesResponse } from '../types.ts'
+import type { ExportBranch, ExportBranchesResponse, ExportCourseNamesResponse, ExportCourseOption } from '../types.ts'
 
 /** Calendar days in Thai time (UTC+7), as `yyyy-mm-dd`, whatever time zone this browser is set to. */
 const THAI_OFFSET_MS = 7 * 3_600_000
@@ -306,6 +306,147 @@ type BranchState =
   | { kind: 'ready'; branches: ExportBranch[] }
   | { kind: 'failed'; message: string }
 
+/** Most courses one export can ask for (the backend rejects more), and how many matches the picker draws at once. */
+const MAX_PICKED_COURSES = 200
+const COURSE_ROWS_SHOWN = 300
+
+type CourseListState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; courses: ExportCourseOption[]; truncated: boolean }
+  | { kind: 'failed'; message: string }
+
+/**
+ * Pick courses by name from a clinic's list (a clinic can have a couple of thousand, so there is a search box).
+ * Nothing picked means every course. The names are sent exactly as the list gave them.
+ */
+function CoursePicker({
+  state,
+  selected,
+  onChange,
+  onRetry,
+}: {
+  state: CourseListState
+  selected: string[]
+  onChange: (names: string[]) => void
+  onRetry: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [onlyPicked, setOnlyPicked] = useState(false)
+
+  const q = query.trim().toLowerCase()
+  const picked = new Set(selected)
+  const matches =
+    state.kind === 'ready'
+      ? state.courses.filter((c) => (q === '' || c.name.toLowerCase().includes(q)) && (!onlyPicked || picked.has(c.name)))
+      : []
+  const shown = matches.slice(0, COURSE_ROWS_SHOWN)
+  const full = selected.length >= MAX_PICKED_COURSES
+
+  const toggle = (name: string) => {
+    if (picked.has(name)) onChange(selected.filter((n) => n !== name))
+    else if (!full) onChange([...selected, name])
+  }
+  const addMatches = () => {
+    const next = new Set(selected)
+    for (const c of matches) {
+      if (next.size >= MAX_PICKED_COURSES) break
+      next.add(c.name)
+    }
+    onChange([...next])
+  }
+
+  return (
+    <details className="group mb-4 max-w-xl">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-2 text-sm text-gray-400 hover:text-gray-200 [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="h-4 w-4 transition-transform group-open:rotate-90" aria-hidden="true" />
+        เลือกรายการคอร์ส (ไม่บังคับ)
+        {selected.length > 0 && <span className="rounded-full bg-blue-600 px-2 py-0.5 text-xs text-white">เลือกแล้ว {selected.length}</span>}
+      </summary>
+      <div className="mt-3">
+        {state.kind === 'loading' || state.kind === 'idle' ? (
+          <p className="inline-flex items-center gap-2 text-sm text-gray-400">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            {state.kind === 'loading' ? 'กำลังโหลดรายการคอร์ส...' : 'กด Check เพื่อโหลดรายการคอร์ส'}
+          </p>
+        ) : state.kind === 'failed' ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-2 text-sm text-red-400">
+              <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {state.message}
+            </span>
+            <button onClick={onRetry} className="inline-flex items-center gap-1.5 text-sm text-blue-400 hover:text-blue-300">
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              ลองใหม่
+            </button>
+          </div>
+        ) : (
+          <>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`ค้นหาชื่อคอร์ส (${state.courses.length.toLocaleString('en-US')} รายการ)`}
+              aria-label="ค้นหาชื่อคอร์ส"
+              className={FIELD}
+            />
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <span className={full ? 'text-amber-400' : 'text-gray-400'}>
+                เลือกแล้ว {selected.length}/{MAX_PICKED_COURSES}
+              </span>
+              <button
+                onClick={addMatches}
+                disabled={matches.length === 0 || full}
+                className="text-blue-400 hover:text-blue-300 disabled:opacity-40 disabled:hover:text-blue-400"
+              >
+                เลือกทั้งหมดที่แสดง ({matches.length.toLocaleString('en-US')})
+              </button>
+              <button
+                onClick={() => onChange([])}
+                disabled={selected.length === 0}
+                className="text-blue-400 hover:text-blue-300 disabled:opacity-40 disabled:hover:text-blue-400"
+              >
+                ล้างที่เลือก
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-gray-400">
+                <input type="checkbox" checked={onlyPicked} onChange={(e) => setOnlyPicked(e.target.checked)} className="accent-blue-500" />
+                เฉพาะที่เลือก
+              </label>
+            </div>
+            <ul className="mt-2 max-h-64 max-w-xl overflow-y-auto rounded-lg border border-gray-600 bg-gray-800 py-1" aria-label="รายการคอร์ส">
+              {shown.length === 0 ? (
+                <li className="px-3 py-2 text-sm text-gray-500">ไม่พบคอร์สที่ตรงกับคำค้นหา</li>
+              ) : (
+                shown.map((c) => (
+                  <li key={c.name}>
+                    <label className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-sm text-gray-200 hover:bg-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={picked.has(c.name)}
+                        disabled={full && !picked.has(c.name)}
+                        onChange={() => toggle(c.name)}
+                        className="mt-1 accent-blue-500"
+                      />
+                      <span className="min-w-0 flex-1 break-words">{c.name}</span>
+                      <span className="shrink-0 text-xs text-gray-500">{c.count.toLocaleString('en-US')}</span>
+                    </label>
+                  </li>
+                ))
+              )}
+            </ul>
+            <p className="mt-2 text-xs text-gray-500">
+              เว้นว่าง = ทุกคอร์ส · ตัวเลขท้ายชื่อคือจำนวนครั้งที่ขาย (ตามสถานะคอร์สที่เลือก) · รายการนี้ไม่ได้กรองตามสาขา
+              ถ้าเลือกคอร์สที่สาขานั้นไม่เคยขายจะไม่มีแถวในไฟล์
+              {matches.length > shown.length && ` · แสดง ${COURSE_ROWS_SHOWN} รายการแรกจาก ${matches.length.toLocaleString('en-US')} พิมพ์ค้นหาเพื่อกรอง`}
+              {state.truncated && ' · มีคอร์สมากเกินกว่าที่แสดงได้ จึงแสดงเฉพาะที่ขายมากที่สุด 5,000 รายการ'}
+            </p>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
 /** `code` and `name` are sent together as the select value: the same code can belong to different branches. */
 const branchValue = (b: ExportBranch) => JSON.stringify([b.code, b.name])
 const branchLabel = (b: ExportBranch) => `${b.name || '(ไม่มีชื่อ)'} (${b.code})`
@@ -320,6 +461,9 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
   const [dueTo, setDueTo] = useState('')
   const [hn, setHn] = useState('') // '' = every patient; else one or more HNs separated by space, comma or new line
   const [scope, setScope] = useState<CourseScope>('active')
+  const [courseList, setCourseList] = useState<CourseListState>({ kind: 'idle' })
+  const [courseNames, setCourseNames] = useState<string[]>([]) // [] = every course
+  const courseListRequest = useRef(0) // a slow answer for an older status choice or clinic must not replace a newer one
   const [busy, setBusy] = useState(false)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
 
@@ -328,7 +472,39 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
     server.reset()
     setBranches({ kind: 'idle' })
     setBranch('')
+    courseListRequest.current++
+    setCourseList({ kind: 'idle' })
+    setCourseNames([])
     setOutcome(null)
+  }
+
+  // The course list depends on the status choice (expired courses have their own names), so it is read for one choice.
+  const loadCourseNames = async (forScope: CourseScope) => {
+    const request = ++courseListRequest.current
+    setCourseList({ kind: 'loading' })
+    let next: CourseListState
+    let present: Set<string> | null = null
+    try {
+      const res = await api<ExportCourseNamesResponse>('/export/course-names', { body: { ip, course_scope: forScope } })
+      if (res.success && res.courses) {
+        next = { kind: 'ready', courses: res.courses, truncated: res.truncated === true }
+        present = new Set(res.courses.map((c) => c.name))
+      } else {
+        next = { kind: 'failed', message: res.message || 'โหลดรายการคอร์สไม่สำเร็จ' }
+      }
+    } catch {
+      next = { kind: 'failed', message: 'โหลดรายการคอร์สไม่สำเร็จ' }
+    }
+    if (request !== courseListRequest.current) return
+    setCourseList(next)
+    // A picked course that this status choice does not have is dropped, so the file never asks for a name the list hides.
+    if (present) setCourseNames((prev) => prev.filter((n) => present.has(n)))
+  }
+
+  const changeScope = (value: CourseScope) => {
+    setScope(value)
+    setOutcome(null)
+    if (server.state === 1) void loadCourseNames(value)
   }
 
   const loadBranches = async () => {
@@ -344,7 +520,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
 
   // The branch list is read from the clinic right after a Check that says "ready" (an event, not an effect).
   const checkAndLoad = async () => {
-    if (await server.check()) await loadBranches()
+    if (await server.check()) await Promise.all([loadBranches(), loadCourseNames(scope)])
   }
 
   const rangeError = dueFrom && dueTo && dueFrom > dueTo ? 'วันหมดอายุเริ่มต้นต้องไม่หลังวันที่สิ้นสุด' : ''
@@ -372,6 +548,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                 due_to: dueTo,
                 hn,
                 course_scope: scope,
+                course_names: courseNames,
               },
               `Courses_${ip}.xlsx`,
             ),
@@ -470,10 +647,7 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
             <select
               id="export-scope"
               value={scope}
-              onChange={(e) => {
-                setScope(e.target.value as CourseScope)
-                setOutcome(null)
-              }}
+              onChange={(e) => changeScope(e.target.value as CourseScope)}
               className={FIELD}
             >
               {COURSE_SCOPES.map((s) => (
@@ -536,8 +710,18 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
                 }}
               />
             </div>
-            <p className="mt-2 text-xs text-gray-500">เว้นว่าง = ไม่จำกัด (ทุกคอร์สที่ยังใช้งานอยู่) รวมทั้งวันแรกและวันสุดท้าย</p>
+            <p className="mt-2 text-xs text-gray-500">เว้นว่าง = ไม่จำกัด (ทุกคอร์สตามสถานะที่เลือก) รวมทั้งวันแรกและวันสุดท้าย</p>
           </details>
+
+          <CoursePicker
+            state={courseList}
+            selected={courseNames}
+            onChange={(names) => {
+              setCourseNames(names)
+              setOutcome(null)
+            }}
+            onRetry={() => void loadCourseNames(scope)}
+          />
 
           <p className="mb-1 text-xs text-gray-500">รองรับสูงสุด 30,000 แถวต่อไฟล์ · ไฟล์มีชื่อและ HN ของผู้ป่วย โปรดเก็บรักษาข้อมูลอย่างระมัดระวัง</p>
           <p className="mb-4 text-xs text-gray-500">คอลัมน์สุดท้ายคือ Point คงเหลือของผู้ป่วย (total_point) ผู้ป่วยที่ไม่มีข้อมูล Point จะเว้นว่าง</p>

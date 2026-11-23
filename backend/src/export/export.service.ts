@@ -15,7 +15,7 @@ import {
 } from '../clinic/drease-v2.types.js';
 import type { Actor } from '../common/auth/auth-user.js';
 import { parseDfRange, parseDueRange, thaiDate, utcDayDashed } from './df-range.js';
-import type { CourseScope, ExportBranchesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
+import type { CourseScope, ExportBranchesDto, ExportCourseNamesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
 import {
   amountOf,
   buildXlsx,
@@ -23,8 +23,10 @@ import {
   countOf,
   ExportSlots,
   isMaxTimeExpired,
+  MAX_COURSE_NAME_LIST,
   MAX_COURSE_ROWS,
   MAX_EXPORT_ROWS,
+  parseCourseNames,
   parseHnList,
   POINTS_QUERY_TIMEOUT_MS,
   pointOf,
@@ -123,6 +125,21 @@ const POINTS_CHUNK = 10_000;
 /** Column added at the end when the export covers more than the active courses. */
 const COURSE_STATUS_HEADER = 'สถานะคอร์ส';
 
+/**
+ * A course's name as it is compared: text only, with spaces at both ends removed. Live data has names with stray
+ * spaces, and the same course can be stored with and without them. A name that is not text compares as null.
+ */
+const COURSE_NAME_EXPR: Document = {
+  $cond: [{ $eq: [{ $type: '$name' }, 'string'] }, { $trim: { input: '$name' } }, null],
+};
+
+export interface CourseNameOption {
+  /** The name with spaces at both ends removed: this is what the export filter compares. */
+  name: string;
+  /** Course purchases under this name (for the chosen status choice). */
+  count: number;
+}
+
 /** Which `course_bills.status` values a scope covers; `all` has no status condition at all. */
 const statusMatchOf = (scope: CourseScope): Document =>
   scope === 'all'
@@ -166,6 +183,7 @@ function branchFileLabel(branch: BranchFilter): string {
 export class ExportService {
   private readonly slots = new ExportSlots();
   private readonly branchCache = new Map<string, { at: number; branches: Branch[] }>();
+  private readonly courseNameCache = new Map<string, { at: number; courses: CourseNameOption[]; truncated: boolean }>();
 
   constructor(
     private readonly clinic: ClinicConnectionService,
@@ -308,6 +326,44 @@ export class ExportService {
     return branches;
   }
 
+  /**
+   * Course names for the picker: the distinct names in `course_bills` for the chosen status choice, trimmed, with how
+   * many purchases each has. The most-bought come first when there are more than the picker can hold (`truncated`).
+   * One group over `course_bills` (no join), kept for 10 minutes per clinic and status choice. The branch is not
+   * applied here (that would need the bills): a name picked for a branch that never sold it just gives no rows.
+   */
+  async listCourseNames(dto: ExportCourseNamesDto): Promise<{ courses: CourseNameOption[]; truncated: boolean }> {
+    const scope: CourseScope = dto.course_scope ?? 'active';
+    const key = `${dto.ip}|${scope}`;
+    const cached = this.courseNameCache.get(key);
+    if (cached && Date.now() - cached.at < BRANCH_CACHE_MS) return { courses: cached.courses, truncated: cached.truncated };
+
+    const result = await this.clinic.run(dto.ip, async (db) => {
+      try {
+        const groups = await db
+          .collection(COLLECTIONS.courseBills)
+          .aggregate(
+            [
+              { $match: statusMatchOf(scope) },
+              { $group: { _id: COURSE_NAME_EXPR, n: { $sum: 1 } } },
+              { $match: { _id: { $nin: [null, ''] } } },
+              { $sort: { n: -1, _id: 1 } },
+              { $limit: MAX_COURSE_NAME_LIST + 1 },
+            ],
+            { maxTimeMS: QUERY_TIMEOUT_MS },
+          )
+          .toArray();
+        const courses = groups.slice(0, MAX_COURSE_NAME_LIST).map((g) => ({ name: text(g._id), count: countOf(g.n) ?? 0 }));
+        return { courses, truncated: groups.length > MAX_COURSE_NAME_LIST };
+      } catch (err) {
+        if (isMaxTimeExpired(err)) throw timeoutError('กรุณาลองใหม่อีกครั้ง หรือเว้นว่างไม่เลือกรายการคอร์ส');
+        throw err;
+      }
+    });
+    this.courseNameCache.set(key, { at: Date.now(), ...result });
+    return result;
+  }
+
   async exportCourses(dto: ExportCoursesDto, actor: Actor): Promise<CoursesExportFile> {
     const due = parseDueRange(dto.due_from, dto.due_to);
     if (typeof due === 'string') {
@@ -319,11 +375,12 @@ export class ExportService {
     }
 
     const scope: CourseScope = dto.course_scope ?? 'active';
+    const courseNames = parseCourseNames(dto.course_names);
     // The status column is only worth having when the file can hold more than one kind of course.
     const withStatus = scope !== 'active';
 
     return this.slots.run(async () => {
-      const result = await this.readCourseRows(dto, due, hns, scope);
+      const result = await this.readCourseRows(dto, due, hns, scope, courseNames);
       const { rows } = result;
       if (rows.length === 0) {
         throw new NotFoundException({
@@ -347,7 +404,9 @@ export class ExportService {
       // One patient: the HN is in the name; several: only how many (a long list would make a long file name).
       const hnPart = hns.length === 0 ? '' : hns.length === 1 ? `_HN-${safeName(hns[0] ?? '').slice(0, 30)}` : `_HN-${hns.length}patients`;
       const scopePart = scope === 'all' ? '_all-status' : scope === 'active_expired' ? '_incl-expired' : '';
-      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}${safeName(hnPart)}${scopePart}_${stamp}.xlsx`;
+      // Course names are Thai text: the file name only says how many were picked.
+      const coursePart = courseNames.length > 0 ? `_${courseNames.length}courses` : '';
+      const filename = `Courses_${safeName(dto.ip)}_${branchFileLabel(dto.branch)}${safeName(hnPart)}${scopePart}${coursePart}_${stamp}.xlsx`;
       const unreadable = rows.filter((r) => r.price === null).length;
       const noTreatment = rows.filter((r) => r.code === '' && r.treatment === '').length;
 
@@ -366,6 +425,7 @@ export class ExportService {
           due_to: dto.due_to ?? null,
           hn_filter_count: hns.length,
           course_scope: scope,
+          course_name_filter_count: courseNames.length,
           rows: rows.length,
           courses: result.courses,
           unreadable,
@@ -405,6 +465,7 @@ export class ExportService {
     due: { from?: Date; toExclusive?: Date },
     hnFilter: string[],
     scope: CourseScope,
+    courseNames: string[],
   ): Promise<{
     rows: CourseRow[];
     courses: number;
@@ -420,6 +481,8 @@ export class ExportService {
     // Patients asked for by HN: matched exactly as stored, in the first stage so the rest of the pipeline only sees them.
     const hnMatch = hnFilter.length > 0 ? { 'data_hn.hn': { $in: hnFilter } } : {};
     const statusMatch = statusMatchOf(scope);
+    // Courses picked by name: compared after trimming, as the picker lists them. Constant strings only, never client operators.
+    const nameMatch: Document = courseNames.length > 0 ? { $expr: { $in: [COURSE_NAME_EXPR, courseNames] } } : {};
     // Code and name must both match as stored. An empty name stands for bills that have no branch name at all.
     const branch = dto.branch;
     const branchMatch = branch
@@ -436,7 +499,7 @@ export class ExportService {
     return this.clinic.run(dto.ip, async (db) => {
       const courseBills = db.collection(COLLECTIONS.courseBills);
       const pipeline: Document[] = [
-        { $match: { ...statusMatch, ...dueMatch, ...hnMatch } },
+        { $match: { ...statusMatch, ...dueMatch, ...hnMatch, ...nameMatch } },
         { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'get_bill' } },
         { $unwind: '$get_bill' },
         ...branchMatch,
@@ -518,7 +581,7 @@ export class ExportService {
           const orphans = await courseBills
             .aggregate(
               [
-                { $match: { ...statusMatch, ...dueMatch, ...hnMatch } },
+                { $match: { ...statusMatch, ...dueMatch, ...hnMatch, ...nameMatch } },
                 { $lookup: { from: COLLECTIONS.bills, localField: 'bill_id', foreignField: '_id', as: 'b' } },
                 { $match: { b: { $size: 0 } } },
                 { $count: 'n' },

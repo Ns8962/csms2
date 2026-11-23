@@ -1,6 +1,6 @@
 {
   "name": "csms2-backend",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "CS Management System (CSMS) backend - NestJS rewrite of csms.atiz.com",
   "author": "",
   "private": true,

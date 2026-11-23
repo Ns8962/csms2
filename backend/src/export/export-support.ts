@@ -69,6 +69,20 @@ export function parseHnList(raw: string | undefined): string[] | string {
   return hns;
 }
 
+/** Most course names one export can ask for, the longest name accepted, and the most names the picker lists. */
+export const MAX_COURSE_NAMES = 200;
+export const MAX_COURSE_NAME_LENGTH = 300;
+export const MAX_COURSE_NAME_LIST = 5_000;
+
+/**
+ * The course names picked in the form, as they should be compared: leading and trailing spaces removed (live names
+ * carry stray ones, and the picker shows them trimmed), empty ones dropped, duplicates merged. Letter case and
+ * everything inside the name stay as stored. Only plain strings ever reach the query.
+ */
+export function parseCourseNames(raw: string[] | undefined): string[] {
+  return [...new Set((raw ?? []).map((n) => n.trim()).filter((n) => n !== ''))];
+}
+
 /** A count stored as a number (or numeric text); anything else is null (blank cell), never a made-up 0. */
 export function countOf(value: unknown): number | null {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;

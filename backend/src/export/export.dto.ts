@@ -1,12 +1,24 @@
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsObject, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  ValidateNested,
+} from 'class-validator';
 import { ClinicIpDto } from '../clinic/clinic-ip.dto.js';
 import { trim } from '../common/validation.js';
+import { MAX_COURSE_NAME_LENGTH, MAX_COURSE_NAMES } from './export-support.js';
 
 const DATE_INVALID = 'วันที่ไม่ถูกต้อง';
 const BRANCH_INVALID = 'สาขาไม่ถูกต้อง กรุณาเลือกสาขาใหม่';
 const HN_INVALID = 'HN ไม่ถูกต้อง กรุณาตรวจสอบ';
 const SCOPE_INVALID = 'ตัวเลือกสถานะคอร์สไม่ถูกต้อง';
+const COURSE_NAMES_INVALID = 'รายการคอร์สที่เลือกไม่ถูกต้อง กรุณาเลือกใหม่';
 
 export const COURSE_SCOPES = ['active', 'active_expired', 'all'] as const;
 export type CourseScope = (typeof COURSE_SCOPES)[number];
@@ -90,6 +102,25 @@ export class ExportCoursesDto extends ClinicIpDto {
    * Which courses: `active` (default, still in use), `active_expired` (in use plus expired), `all` (every status,
    * which also brings in cancelled courses). With anything but `active` the file gets a "สถานะคอร์ส" column.
    */
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsIn(COURSE_SCOPES, { message: SCOPE_INVALID })
+  course_scope?: CourseScope;
+
+  /**
+   * Only these courses, by name as POST /export/course-names lists them (compared after trimming spaces at both
+   * ends, case and the rest exactly as stored). Leave out or send [] for every course.
+   */
+  @IsOptional()
+  @IsArray({ message: COURSE_NAMES_INVALID })
+  @ArrayMaxSize(MAX_COURSE_NAMES, { message: `เลือกคอร์สได้ไม่เกิน ${MAX_COURSE_NAMES} รายการต่อครั้ง` })
+  @IsString({ each: true, message: COURSE_NAMES_INVALID })
+  @MaxLength(MAX_COURSE_NAME_LENGTH, { each: true, message: COURSE_NAMES_INVALID })
+  course_names?: string[];
+}
+
+/** POST /export/course-names: the course names the picker offers for one clinic and one status choice. */
+export class ExportCourseNamesDto extends ClinicIpDto {
   @IsOptional()
   @Transform(emptyToUndefined)
   @IsIn(COURSE_SCOPES, { message: SCOPE_INVALID })

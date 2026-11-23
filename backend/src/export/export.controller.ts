@@ -2,7 +2,7 @@ import { Body, Controller, HttpCode, Post, Res, StreamableFile } from '@nestjs/c
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { type AuthUser, CurrentUser, RequestIp } from '../common/auth/auth-user.js';
-import { ExportBranchesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
+import { ExportBranchesDto, ExportCourseNamesDto, ExportCoursesDto, ExportDfDto } from './export.dto.js';
 import { ExportService, XLSX_MIME } from './export.service.js';
 
 /** ส่งออกข้อมูล: reports downloaded as Excel files. Namespaced under /api/export (a menu the original never had). */
@@ -39,6 +39,15 @@ export class ExportController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async branches(@Body() dto: ExportBranchesDto) {
     return { success: true, branches: await this.exports.listBranches(dto) };
+  }
+
+  /** Course names of one clinic (for the status choice given), for the course picker of the course export. */
+  @Post('course-names')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async courseNames(@Body() dto: ExportCourseNamesDto) {
+    const { courses, truncated } = await this.exports.listCourseNames(dto);
+    return { success: true, courses, truncated };
   }
 
   /** Remaining courses as a file; the UI reads the counts from the headers. */

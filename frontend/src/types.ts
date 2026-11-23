@@ -33,6 +33,18 @@ export interface ExportBranchesResponse extends BasicResponse {
   branches?: ExportBranch[]
 }
 
+/** A course name offered by the course picker, with how many purchases carry it. */
+export interface ExportCourseOption {
+  name: string
+  count: number
+}
+
+export interface ExportCourseNamesResponse extends BasicResponse {
+  courses?: ExportCourseOption[]
+  /** More names exist than the picker holds; the most-bought ones are listed. */
+  truncated?: boolean
+}
+
 export interface ConnectResponse extends BasicResponse {
   status?: 'ready' | 'not_ready'
 }
