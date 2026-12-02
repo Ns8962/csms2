@@ -240,7 +240,13 @@ export class OpdImagesService {
         .aggregate(
           [
             { $match: this.hnMatch(filter) },
-            ...(small ? [] : [{ $sample: { size: SAMPLE_HNS } }]),
+            // Sample only patients that have pages in the request: with a date range most random patients have none.
+            ...(small
+              ? []
+              : [
+                  { $match: { $expr: { $gt: [{ $size: pagesOf(filter.from, filter.to) }, 0] } } },
+                  { $sample: { size: SAMPLE_HNS } },
+                ]),
             { $project: { pages: slimPagesOf(filter.from, filter.to) } },
           ],
           { maxTimeMS: PLAN_QUERY_MS },
