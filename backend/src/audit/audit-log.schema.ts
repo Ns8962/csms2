@@ -7,7 +7,8 @@ export type AuditAction =
   | 'deposit.delete'
   | 'df.update'
   | 'export.df'
-  | 'export.courses';
+  | 'export.courses'
+  | 'export.opd_images';
 
 /**
  * One row per change the tool makes on a clinic database, plus one per data export (`export.*`, which

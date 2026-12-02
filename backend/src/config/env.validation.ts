@@ -94,6 +94,14 @@ export class EnvironmentVariables {
   @IsNotEmpty()
   CLINIC_MYSQL_DB = 'dms_doctoreasetemporary';
 
+  /**
+   * Folder on each clinic server that holds `mris_images/` (OPD images: `mris_images/page/<url>`). Same on every clinic
+   * server checked (the DreaseV2 web app's `public/nas-doctorease`).
+   */
+  @IsString()
+  @IsNotEmpty()
+  CLINIC_IMAGE_ROOT = '/var/www/html/doctoreasetemporary/public/nas-doctorease';
+
   /** Google Sheet CSV export URL (or a JSON endpoint returning {list:[{ip,label}]}) for "refresh IP list". */
   @IsOptional()
   @IsString()

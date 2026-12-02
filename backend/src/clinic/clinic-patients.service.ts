@@ -1,12 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import mysql, { type Connection, type RowDataPacket } from 'mysql2/promise';
-import { Client, type ClientChannel } from 'ssh2';
+import type { Client, ClientChannel } from 'ssh2';
 import type { EnvironmentVariables } from '../config/env.validation.js';
+import { clinicLoginConfigured, openClinicSsh } from './clinic-ssh.js';
 
 /** HNs per query (one `IN (...)` each). */
 const HN_CHUNK = 2_000;
-const SSH_READY_TIMEOUT_MS = 10_000;
 const MYSQL_CONNECT_TIMEOUT_MS = 8_000;
 const QUERY_TIMEOUT_MS = 15_000;
 
@@ -39,9 +39,7 @@ export function phoneOf(value: unknown): string {
  * it: SSH into the clinic server, open a channel to 127.0.0.1:3306 there, and log in to MySQL over that channel. Nothing
  * runs in a shell on the clinic server, and only `SELECT HN, Tel FROM patient WHERE HN IN (...)` is sent.
  * One SSH connection per lookup, closed at the end (exports are rare; nothing is kept open on the clinic servers).
- *
- * The clinic servers are reached over the private VPN and their SSH host keys are not pinned (there are hundreds and
- * they are not recorded anywhere), so the host key is accepted as presented.
+ * See `openClinicSsh` for how the connection is made (and why the host key is not checked).
  */
 @Injectable()
 export class ClinicPatientsService {
@@ -50,11 +48,7 @@ export class ClinicPatientsService {
   constructor(private readonly config: ConfigService<EnvironmentVariables, true>) {}
 
   get configured(): boolean {
-    return Boolean(
-      this.config.get('CLINIC_SSH_USER', { infer: true }) &&
-        this.config.get('CLINIC_SSH_PASSWORD', { infer: true }) &&
-        this.config.get('CLINIC_MYSQL_USER', { infer: true }),
-    );
+    return clinicLoginConfigured(this.config);
   }
 
   /** Phone numbers by HN (exact HN, as stored). HNs without a usable number are not in the map. */
@@ -62,12 +56,13 @@ export class ClinicPatientsService {
     if (!this.configured) return { status: 'not_configured' };
     if (hns.length === 0) return { status: 'ok', phones: new Map() };
 
-    const ssh = new Client();
+    let ssh: Client | undefined;
     let db: Connection | undefined;
     try {
-      await this.openSsh(ssh, ip);
+      const connection = await openClinicSsh(this.config, ip);
+      ssh = connection;
       const channel = await new Promise<ClientChannel>((resolve, reject) =>
-        ssh.forwardOut('127.0.0.1', 0, '127.0.0.1', 3306, (err, stream) => (err ? reject(err) : resolve(stream))),
+        connection.forwardOut('127.0.0.1', 0, '127.0.0.1', 3306, (err, stream) => (err ? reject(err) : resolve(stream))),
       );
       db = await mysql.createConnection({
         stream: channel,
@@ -102,27 +97,7 @@ export class ClinicPatientsService {
       return { status: 'failed', reason };
     } finally {
       await db?.end().catch(() => undefined);
-      ssh.end();
+      ssh?.end();
     }
-  }
-
-  private openSsh(ssh: Client, ip: string): Promise<void> {
-    const username = this.config.get('CLINIC_SSH_USER', { infer: true });
-    const password = this.config.get('CLINIC_SSH_PASSWORD', { infer: true });
-    return new Promise((resolve, reject) => {
-      ssh.once('ready', () => resolve());
-      ssh.once('error', reject);
-      // Some clinic servers ask for the password through keyboard-interactive instead of plain password auth.
-      ssh.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => finish(prompts.map(() => password ?? '')));
-      ssh.connect({
-        host: ip,
-        port: 22,
-        username,
-        password,
-        tryKeyboard: true,
-        readyTimeout: SSH_READY_TIMEOUT_MS,
-        hostVerifier: () => true,
-      });
-    });
   }
 }

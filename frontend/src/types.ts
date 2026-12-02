@@ -45,6 +45,23 @@ export interface ExportCourseNamesResponse extends BasicResponse {
   truncated?: boolean
 }
 
+export interface OpdImagesPlanResponse extends BasicResponse {
+  patients?: number
+  pages?: number
+  /** null when no sample file could be measured. */
+  estimatedBytes?: number | null
+  /** The size is measured on every page (small exports), not estimated from a sample. */
+  exact?: boolean
+  sampledMissing?: number
+  /** Another image export is running; a new one would be refused. */
+  busy?: boolean
+}
+
+export interface OpdImagesTicketResponse extends BasicResponse {
+  ticket?: string
+  expiresInSeconds?: number
+}
+
 export interface ConnectResponse extends BasicResponse {
   status?: 'ready' | 'not_ready'
 }

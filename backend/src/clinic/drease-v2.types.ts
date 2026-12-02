@@ -27,6 +27,8 @@ export const COURSE_BILL_ACTIVE = 'active';
 export const COURSE_BILL_EXPIRED = ['expire', 'exprie'] as const;
 
 export const COLLECTIONS = {
+  /** OPD images: one document per HN, `page[]` of pages (doctype, visit date, page number, `rev[]` revisions with the file). */
+  pages: 'page',
   bills: 'bills',
   depositBills: 'deposit_bills',
   doctorBills: 'doctorbills',

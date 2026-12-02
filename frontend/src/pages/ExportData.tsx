@@ -6,6 +6,7 @@ import {
   CircleCheck,
   Download,
   FileSpreadsheet,
+  Images,
   Loader2,
   type LucideIcon,
   Plug,
@@ -21,7 +22,14 @@ import { IpPicker } from '../components/IpPicker.tsx'
 import { PageHeader } from '../components/PageHeader.tsx'
 import { ServerStatus } from '../components/ServerStatus.tsx'
 import { useServerCheck } from '../hooks/useServerCheck.ts'
-import type { ExportBranch, ExportBranchesResponse, ExportCourseNamesResponse, ExportCourseOption } from '../types.ts'
+import type {
+  ExportBranch,
+  ExportBranchesResponse,
+  ExportCourseNamesResponse,
+  ExportCourseOption,
+  OpdImagesPlanResponse,
+  OpdImagesTicketResponse,
+} from '../types.ts'
 
 /** Calendar days in Thai time (UTC+7), as `yyyy-mm-dd`, whatever time zone this browser is set to. */
 const THAI_OFFSET_MS = 7 * 3_600_000
@@ -747,7 +755,288 @@ function ExportCourses({ onBack }: { onBack: () => void }) {
   )
 }
 
-type ExportKey = 'df' | 'courses'
+const GB = 1024 ** 3
+const WARN_BYTES = 5 * GB
+const CONFIRM_BYTES = 100 * GB
+
+function humanSize(bytes: number): string {
+  if (bytes >= GB) return `${(bytes / GB).toFixed(1)} GB`
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+type OpdPlan =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; plan: OpdImagesPlanResponse; key: string }
+  | { kind: 'error'; message: string }
+
+/**
+ * Export รูป OPD: a ZIP of the latest image of every page, as HN / document type / date_page.jpg.
+ * The ZIP can be huge, so it is not fetched as a blob: a one-time ticket makes a plain link, and a hidden frame
+ * opens it so the browser streams the file to disk. A frame that loads a page (instead of a download) is an error.
+ */
+function ExportOpdImages({ onBack }: { onBack: () => void }) {
+  const [ip, setIp] = useState('')
+  const server = useServerCheck(ip)
+  const [hn, setHn] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [plan, setPlan] = useState<OpdPlan>({ kind: 'idle' })
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [started, setStarted] = useState(false)
+  const [error, setError] = useState('')
+  const planRequest = useRef(0)
+
+  const requestKey = JSON.stringify([ip, hn.trim(), from, to])
+  const body = () => ({ ip, hn, date_from: from || undefined, date_to: to || undefined })
+
+  const reset = () => {
+    planRequest.current++
+    setPlan({ kind: 'idle' })
+    setConfirmed(false)
+    setStarted(false)
+    setError('')
+  }
+
+  const changeIp = (value: string) => {
+    setIp(value)
+    server.reset()
+    reset()
+  }
+
+  const rangeError = from && to && from > to ? 'วันที่เริ่มต้นต้องไม่หลังวันที่สิ้นสุด' : ''
+
+  const check = async () => {
+    if (rangeError) {
+      setError(rangeError)
+      return
+    }
+    const request = ++planRequest.current
+    const key = requestKey
+    setPlan({ kind: 'loading' })
+    setConfirmed(false)
+    setStarted(false)
+    setError('')
+    let next: OpdPlan
+    try {
+      const res = await api<OpdImagesPlanResponse>('/export/opd-images/plan', { body: body() })
+      next = res.success ? { kind: 'ready', plan: res, key } : { kind: 'error', message: res.message || 'ตรวจสอบไม่สำเร็จ' }
+    } catch {
+      next = { kind: 'error', message: 'ตรวจสอบไม่สำเร็จ กรุณาลองใหม่' }
+    }
+    if (request === planRequest.current) setPlan(next)
+  }
+
+  const start = async () => {
+    if (busy || plan.kind !== 'ready') return
+    setBusy(true)
+    setError('')
+    setStarted(false)
+    try {
+      const res = await api<OpdImagesTicketResponse>('/export/opd-images/ticket', { body: body() })
+      if (!res.success || !res.ticket) {
+        setError(res.message || 'เริ่มดาวน์โหลดไม่สำเร็จ')
+        return
+      }
+      const frame = document.createElement('iframe')
+      frame.hidden = true
+      frame.setAttribute('aria-hidden', 'true')
+      // A real download never fires `load`; a page that did load is the server's explanation of why it could not start.
+      frame.onload = () => {
+        const text = frame.contentDocument?.body?.innerText?.trim()
+        if (text) {
+          setError(text.slice(0, 300))
+          setStarted(false)
+        }
+        frame.remove()
+      }
+      frame.src = `/api/export/opd-images/download/${encodeURIComponent(res.ticket)}`
+      document.body.appendChild(frame)
+      setTimeout(() => frame.remove(), 120_000)
+      setStarted(true)
+    } catch {
+      setError('เริ่มดาวน์โหลดไม่สำเร็จ กรุณาลองใหม่')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const ready = plan.kind === 'ready' && plan.key === requestKey ? plan.plan : null
+  const bytes = ready?.estimatedBytes ?? 0
+  const needsConfirm = bytes >= CONFIRM_BYTES
+  const noPages = ready !== null && (ready.pages ?? 0) === 0
+
+  return (
+    <div className="p-4">
+      <BackLink onBack={onBack} />
+      <PageHeader
+        icon={Images}
+        title="Export รูป OPD"
+        description="ดาวน์โหลดรูปเอกสาร OPD เป็นไฟล์ ZIP แยกโฟลเดอร์ตาม HN และตามประเภทเอกสาร (doctype)"
+      />
+      <div className="mb-4">
+        <IpPicker ip={ip} setIp={changeIp} />
+      </div>
+      <ServerStatus state={server.state} checking={server.checking} message={server.message} />
+
+      {server.state === 1 ? (
+        <>
+          <div className="mb-4">
+            <label htmlFor="opd-hn" className="block text-gray-300 text-sm font-medium mb-2">
+              HN (ไม่บังคับ)
+            </label>
+            <textarea
+              id="opd-hn"
+              value={hn}
+              rows={2}
+              maxLength={12000}
+              placeholder="เว้นว่าง = ทุกคนในสาขา · ใส่ได้หลาย HN คั่นด้วยเว้นวรรค จุลภาค หรือขึ้นบรรทัดใหม่"
+              onChange={(e) => {
+                setHn(e.target.value)
+                reset()
+              }}
+              className={`${FIELD} resize-y`}
+            />
+            <p className="mt-1 text-xs text-gray-500">ต้องพิมพ์ HN ให้ตรงกับในระบบทุกตัวอักษร · ใส่ได้ไม่เกิน 500 HN</p>
+          </div>
+
+          <div className="mb-2 flex flex-wrap gap-4">
+            <DateField
+              id="opd-from"
+              label="วันที่เอกสาร ตั้งแต่ (ไม่บังคับ)"
+              value={from}
+              max={to}
+              onChange={(v) => {
+                setFrom(v)
+                reset()
+              }}
+            />
+            <DateField
+              id="opd-to"
+              label="ถึงวันที่"
+              value={to}
+              min={from}
+              onChange={(v) => {
+                setTo(v)
+                reset()
+              }}
+            />
+          </div>
+          <p className="mb-4 max-w-xl text-xs text-gray-500">
+            ใช้แบ่งสาขาที่มีรูปมากให้ดาวน์โหลดเป็นช่วง ๆ · ในไฟล์: HN / ประเภทเอกสาร / วันที่_หน้า.jpg · เอารูปฉบับล่าสุดของแต่ละหน้า
+            ไม่รวมหน้าในถังขยะ · ประเภทที่ชื่อเป็นภาษาไทยใช้รหัส (PDCode) เป็นชื่อโฟลเดอร์
+          </p>
+
+          <button
+            onClick={() => void check()}
+            disabled={plan.kind === 'loading'}
+            className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
+          >
+            {plan.kind === 'loading' ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Images className="h-4 w-4" aria-hidden="true" />
+            )}
+            {plan.kind === 'loading' ? 'กำลังตรวจสอบ...' : 'ตรวจสอบจำนวนรูป'}
+          </button>
+
+          {plan.kind === 'error' && (
+            <p className="mt-4 inline-flex items-start gap-2 text-red-400">
+              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {plan.message}
+            </p>
+          )}
+
+          {ready && noPages && (
+            <p className="mt-4 inline-flex items-center gap-2 text-gray-400">
+              <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ไม่พบรูปตามเงื่อนไขที่เลือก
+            </p>
+          )}
+
+          {ready && !noPages && (
+            <div className="mt-4 max-w-xl rounded-lg bg-gray-800 p-4">
+              <p className="font-medium text-white">
+                {(ready.patients ?? 0).toLocaleString('en-US')} คน · {(ready.pages ?? 0).toLocaleString('en-US')} รูป
+              </p>
+              <p className="mt-1 text-sm text-gray-300">
+                {ready.estimatedBytes == null
+                  ? 'ประเมินขนาดไม่ได้'
+                  : `ขนาดไฟล์ ${ready.exact ? '' : 'ประมาณ '}${humanSize(ready.estimatedBytes)}`}
+                {ready.estimatedBytes != null && ready.estimatedBytes > 0 && (
+                  <span className="text-gray-500"> · ความเร็วจริงราว 5-20 MB/s</span>
+                )}
+              </p>
+              {ready.busy && (
+                <p className="mt-3 inline-flex items-start gap-2 text-sm text-yellow-400">
+                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  ตอนนี้มีคนกำลังสร้างไฟล์รูป OPD อยู่ ต้องรอให้เสร็จก่อนจึงเริ่มได้
+                </p>
+              )}
+              {bytes >= WARN_BYTES && (
+                <p className="mt-3 inline-flex items-start gap-2 text-sm text-yellow-400">
+                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  ไฟล์ใหญ่ ใช้เวลานานหลายชั่วโมงและต้องเปิดหน้านี้ค้างไว้ ถ้าหลุดต้องเริ่มใหม่ทั้งหมด
+                  แนะนำให้แบ่งดาวน์โหลดเป็นช่วงวันที่ หรือเป็นกลุ่ม HN และเช็คพื้นที่ว่างในเครื่องก่อน
+                </p>
+              )}
+              {needsConfirm && (
+                <label className="mt-3 flex items-start gap-2 text-sm text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(e) => setConfirmed(e.target.checked)}
+                    className="mt-1"
+                  />
+                  ฉันเข้าใจว่าไฟล์ใหญ่มาก ({humanSize(bytes)}) และต้องการดาวน์โหลดต่อ
+                </label>
+              )}
+              <button
+                onClick={() => void start()}
+                disabled={busy || ready.busy === true || (needsConfirm && !confirmed)}
+                className="mt-4 inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
+              >
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                )}
+                ดาวน์โหลด ZIP
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <CheckButton onClick={server.check} checking={server.checking} />
+      )}
+
+      <div aria-live="polite">
+        {error && (
+          <p className="mt-4 inline-flex items-start gap-2 text-red-400">
+            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </p>
+        )}
+        {started && !error && (
+          <div className="mt-4 max-w-xl rounded-lg bg-gray-800 p-4">
+            <p className="inline-flex items-center gap-2 font-medium text-green-400">
+              <CircleCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+              เริ่มดาวน์โหลดแล้ว
+            </p>
+            <p className="mt-2 text-sm text-gray-400">
+              ดูความคืบหน้าในตัวจัดการดาวน์โหลดของเบราว์เซอร์ และเปิดหน้านี้ไว้จนกว่าจะเสร็จ · สรุปผลและรายการไฟล์ที่หายจากเครื่องสาขาอยู่ในไฟล์
+              _summary.txt ท้าย ZIP
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+type ExportKey = 'df' | 'courses' | 'opd'
 
 const EXPORTS: { key: ExportKey; title: string; description: ReactNode; icon: LucideIcon }[] = [
   {
@@ -762,6 +1051,12 @@ const EXPORTS: { key: ExportKey; title: string; description: ReactNode; icon: Lu
     description: 'คอร์สที่ลูกค้ายังใช้งานอยู่ แยกตามสาขา พร้อมจำนวนครั้งที่เหลือ วันหมดอายุ และ Point คงเหลือ',
     icon: Ticket,
   },
+  {
+    key: 'opd',
+    title: 'Export รูป OPD',
+    description: 'รูปเอกสาร OPD เป็นไฟล์ ZIP แยกโฟลเดอร์ตาม HN และประเภทเอกสาร (ไม่ใช่ Excel)',
+    icon: Images,
+  },
 ]
 
 /** Export data — the list of reports that can be downloaded as Excel; picking one opens its form. */
@@ -770,13 +1065,14 @@ export function ExportData() {
 
   if (selected === 'df') return <ExportDf onBack={() => setSelected(null)} />
   if (selected === 'courses') return <ExportCourses onBack={() => setSelected(null)} />
+  if (selected === 'opd') return <ExportOpdImages onBack={() => setSelected(null)} />
 
   return (
     <div className="p-4">
       <PageHeader
         icon={FileSpreadsheet}
         title="Export data"
-        description="เลือกรายงานที่ต้องการดาวน์โหลดเป็นไฟล์ Excel"
+        description="เลือกรายงานหรือข้อมูลที่ต้องการดาวน์โหลด"
       />
       {/* Cards are at least 24rem wide, so Thai descriptions are not squeezed into short lines. */}
       <ul className="grid max-w-4xl gap-4 [grid-template-columns:repeat(auto-fill,minmax(24rem,1fr))]">

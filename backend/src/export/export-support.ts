@@ -61,10 +61,10 @@ const MAX_HN_LENGTH = 30;
  * exactly as typed (HNs are compared as stored, so "016900298" and "16900298" are different patients).
  * Returns the list, or an error message in Thai for the UI. Only plain strings ever reach the query.
  */
-export function parseHnList(raw: string | undefined): string[] | string {
+export function parseHnList(raw: string | undefined, max = MAX_HN_FILTER): string[] | string {
   if (raw === undefined) return [];
   const hns = [...new Set(raw.split(/[\s,;]+/).filter((h) => h !== ''))];
-  if (hns.length > MAX_HN_FILTER) return `ใส่ HN ได้ไม่เกิน ${MAX_HN_FILTER} รายการต่อครั้ง`;
+  if (hns.length > max) return `ใส่ HN ได้ไม่เกิน ${max} รายการต่อครั้ง`;
   if (hns.some((h) => h.length > MAX_HN_LENGTH)) return 'HN ยาวเกินไป กรุณาตรวจสอบ';
   return hns;
 }

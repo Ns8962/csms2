@@ -14,7 +14,7 @@
 | รายการมัดจำไม่แสดง | ค้นบิลด้วย Invoice เลือกรายการมัดจำในบิล แล้วสร้างแถวมัดจำที่ระบบไม่สร้างให้ | `POST /search-bills`, `POST /create-deposit` |
 | ลบรายการมัดจำ | ค้นมัดจำด้วย HN แล้วลบ | `POST /search-deposits`, `POST /delete-deposit` |
 | **แก้ไข DF** (เมนูใหม่) | ค้นบิลด้วย HN + Invoice (ต้องกรอกทั้งคู่) เลือกแถว DF ของบิล (บิลที่มีแถวเดียวเลือกให้เอง) กรอกจำนวน DF แล้วบันทึก | `POST /df/search`, `POST /df/update` |
-| **Export data** (เมนูใหม่) | รายการรายงานที่ดาวน์โหลดเป็น Excel มี 2 รายงาน · **Export DF**: เลือก IP สาขา กด Check เลือกช่วงวันที่ แล้วกด "ดาวน์โหลด Excel" ได้ไฟล์ `.xlsx` (วันที่, แพทย์/เจ้าหน้าที่, รายการ, สาขา, DF) · **Export คอร์สคงเหลือ**: เลือก IP สาขา กด Check เลือกสาขา (หรือทุกสาขา) แล้วดาวน์โหลด (HN, ชื่อผู้ป่วย, ชื่อคอร์ส, ราคา, จำนวนครั้งตามคอร์ส/คงเหลือ, รหัสและชื่อรายการ, วันหมดอายุ, สาขา) | `POST /export/df`, `POST /export/branches`, `POST /export/courses` |
+| **Export data** (เมนูใหม่) | รายการรายงานที่ดาวน์โหลดเป็น Excel มี 3 รายการ (2 รายงาน Excel + ZIP รูป OPD) · **Export DF**: เลือก IP สาขา กด Check เลือกช่วงวันที่ แล้วกด "ดาวน์โหลด Excel" ได้ไฟล์ `.xlsx` (วันที่, แพทย์/เจ้าหน้าที่, รายการ, สาขา, DF) · **Export คอร์สคงเหลือ**: เลือก IP สาขา กด Check เลือกสาขา (หรือทุกสาขา) แล้วดาวน์โหลด (HN, ชื่อผู้ป่วย, ชื่อคอร์ส, ราคา, จำนวนครั้งตามคอร์ส/คงเหลือ, รหัสและชื่อรายการ, วันหมดอายุ, สาขา) | `POST /export/df`, `POST /export/branches`, `POST /export/courses`, `POST /export/opd-images/{plan,ticket}`, `GET /export/opd-images/download/:ticket` |
 | (ทุกหน้า) | เลือก IP สาขา + ปุ่ม Check | `GET /ip-list`, `POST /refresh-ip-list`, `POST /connect` |
 
 clone ใช้ชื่อ endpoint และรูปแบบ response เดิมทั้งหมด (Decimal128 ยังออกมาเป็น `{"$numberDecimal": "..."}`) แต่อยู่ใต้ `/api` และต้องมี token
@@ -29,13 +29,13 @@ backend/   NestJS (ESM)
   src/clinic      POST /api/connect + connection pool ต่อ IP สาขา
   src/deposits    search, update, search-bills, create-deposit, search-deposits, delete-deposit
   src/df          POST /api/df/search, POST /api/df/update (แก้ไข DF)
-  src/export      POST /api/export/df, /branches, /courses (รายงาน → ไฟล์ .xlsx สร้างด้วย write-excel-file) · export-support.ts = ขีดจำกัด/ตัวสร้าง xlsx ที่ใช้ร่วมกัน
+  src/export      POST /api/export/df, /branches, /courses, /opd-images (ZIP รูป OPD: opd-images.service.ts, zip-writer.ts, opd-image-support.ts) (รายงาน → ไฟล์ .xlsx สร้างด้วย write-excel-file) · export-support.ts = ขีดจำกัด/ตัวสร้าง xlsx ที่ใช้ร่วมกัน
   src/audit       audit_logs ของทุกการแก้ไข และของการส่งออก (`export.df`, `export.courses`)
   src/scripts     seed-demo-clinic.ts (ข้อมูลทดลอง), import-branches.ts (โหลดรายการ IP จากไฟล์ CSV/JSON)
 frontend/  React + Vite + Tailwind 3 + lucide-react
   src/components  IconInput (ช่องกรอกมีไอคอน), PageHeader (หัวข้อหน้า), InfoRow (บรรทัดในการ์ด), ServerStatus, IpPicker
   src/pages       DepositReturn, DepositLost, DepositRemove, DfEdit, ExportData (ไอคอนเมนูข้างกับไอคอนหัวข้อหน้าใช้ตัวเดียวกัน)
-  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.11) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
+  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.12) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
 export/    export-servers.mjs ดึง name,ip จาก AtizDevTool → servers.csv (เฉพาะที่ Enable), servers-all.csv (ทั้งหมด) · ไฟล์ CSV อยู่ใน .gitignore (เป็นรายชื่อโครงสร้างภายใน) สร้างใหม่ในเครื่องด้วยสคริปต์นี้
 ```
 
@@ -197,6 +197,17 @@ body `{ ip, from, to }` (`from`/`to` = `yyyy-mm-dd`) ตอบเป็นไฟ
 - **Point คงเหลือ (v1.7, คอลัมน์ที่ 11 ต่อท้าย เพื่อให้ 10 คอลัมน์แรกอยู่ตำแหน่งเดิม)**: ดึงจาก collection `points` ของสาขา (`total_point` เป็น Decimal128 = ยอดแต้มปัจจุบัน) เทียบด้วย `hn` · `points` คีย์ด้วย `hn` เกือบ 1 แถว/คน บางคนมี 2 แถว (ส่วนใหญ่ยอดเท่ากัน บางครั้งต่างกันหลัง clear) จึงใช้แถวที่ `updated_at` ใหม่สุด · ค่าติดลบและ 0 เป็นค่าจริง แสดงตามนั้น · ผู้ป่วยที่ไม่มี points row เว้นว่าง (ตรวจคลินิกจริง 2 แห่ง ผู้ป่วยที่มีคอร์สคงเหลือมี points row ครบ 100%) · เขียนเป็นตัวเลขจริง (`#,##0.##`) · อ่านครั้งเดียวต่อ HN ไม่เกิน 10,000 คน (`$in`) จำกัด 15 วินาที ถ้าเครื่องสาขาตอบ error ของ MongoDB (เกินเวลา, หน่วยความจำเรียงไม่พอ, ไม่มีสิทธิ์) ไฟล์ยังออกโดยช่อง Point ว่างทั้งหมดและหน้าเว็บบอกว่าดึงไม่สำเร็จ ส่วนการเชื่อมต่อหลุดไม่ถูกกลบ (ตอบ 503 เหมือนเดิม)
 - **ขีดจำกัด**: ไม่เกิน **30,000 แถว**ต่อไฟล์ (ต่ำกว่า DF เพราะไฟล์กว้าง: วัดที่ 50,000 แถว 10 คอลัมน์สองงานพร้อมกันได้ RSS 359 MB เกินเพดาน 350 MB ของบริการ แต่ที่ 30,000 ได้ 268 MB) ข้อมูลจริงที่ใหญ่สุดที่เจอคือ 869 แถว · ใช้ช่องงานพร้อมกัน (2 งาน) ร่วมกับ DF · ข้อจำกัดอื่นเหมือน DF (45 วินาที, 6 ครั้ง/นาที/IP, ไม่พบข้อมูลตอบ 404 `NO_DATA`)
 - **ไฟล์มีชื่อ HN เบอร์โทร และ Point คงเหลือของผู้ป่วย** (ต่างจาก DF) ทุกครั้งที่ส่งออกบันทึก `audit_logs` (`action: "export.courses"`, `after` = สาขา, ช่วงวันหมดอายุ, จำนวนแถว/คอร์ส, จำนวนที่ข้าม/อ่านไม่ได้, จำนวนผู้ป่วยและที่ไม่มี Point, ดึง Point ไม่สำเร็จหรือไม่, ชื่อไฟล์ · ไม่เก็บค่า Point จริงใน audit)
+
+### Export รูป OPD (v1.12, `POST /api/export/opd-images/plan`, `POST /api/export/opd-images/ticket`, `GET /api/export/opd-images/download/:ticket`, อ่านอย่างเดียว)
+
+- **ผลลัพธ์**: ไฟล์ ZIP `HN/<โฟลเดอร์ doctype>/<yyyy-mm-dd>_<หน้า>.<นามสกุล>` + `_summary.txt` เป็นรายการสุดท้าย (จำนวน, แผนที่โฟลเดอร์→รหัส, ไฟล์ที่หายไม่เกิน 500 รายการ) · วันที่ = `vd_first` ถ้าไม่มีใช้วันที่ (เวลาไทย) ของ revision ล่าสุด ไม่มีอีกเป็น `undated` · ชื่อซ้ำต่อท้าย `-2`, `-3`
+- **ข้อมูลต้นทาง**: Mongo `mris.page` (1 เอกสารต่อ HN, `page[]` มี `doctype`, `vd_first`, `page`, `rev[].url`) · รูป = **revision ล่าสุด** (`rev` ตัวสุดท้าย เหมือนที่ DreaseV2 แสดง) · ไม่รวมหน้าที่ doctype เป็น `trash` · ไฟล์อยู่ที่ `<CLINIC_IMAGE_ROOT>/mris_images/page/<url>` บนเครื่องสาขา (ค่าเริ่มต้น `/var/www/html/doctoreasetemporary/public/nas-doctorease`) อ่านผ่าน SFTP ด้วยบัญชี SSH เดียวกับเบอร์โทร
+- **ชื่อโฟลเดอร์ doctype**: ชื่อจาก MySQL `doctype.doctype_name`; ชื่อที่เป็นภาษาอังกฤษใช้ตามนั้น ชื่อที่มีภาษาไทยใช้ `PDCode` แทน · ชื่อซ้ำรวมโฟลเดอร์เดียว · ชื่อเป็น ASCII เท่านั้น (tar ของ Windows อ่านชื่อ UTF-8 ไทยใน ZIP ไม่ได้) · ถ้าอ่าน MySQL ไม่ได้ ใช้รหัสทั้งหมด
+- **HN ไม่บังคับ** (เว้นว่าง = ทั้งสาขา, ไม่เกิน 500 HN ต่อครั้ง) และกรองช่วงวันที่เอกสาร (`vd_first`) ได้ · ใช้แบ่งสาขาใหญ่เป็นช่วง ๆ
+- **ขั้นตอน**: `plan` นับจำนวนคน/รูป/ขนาด (คำนวณจริงถ้าไม่เกิน 300 รูป ไม่งั้นสุ่มวัด) แล้ว `ticket` ตรวจคำขอและออกตั๋วใช้ครั้งเดียว อายุ 120 วินาที (เก็บในหน่วยความจำ) แล้วหน้าเว็บเปิดลิงก์ `download/:ticket` ใน iframe ซ่อน เพื่อให้เบราว์เซอร์เขียนลงดิสก์ตรง ๆ (ลิงก์ส่ง header ล็อกอินไม่ได้ และ `blob()` จะเก็บทั้งไฟล์ในหน่วยความจำ) · ข้อผิดพลาดก่อนส่งไบต์แรกตอบเป็นหน้า HTML สั้น ๆ (410/429/404/500) ที่หน้าเว็บอ่านมาแสดง
+- **ZIP**: เขียนเองใน `backend/src/export/zip-writer.ts` (STORE ไม่บีบอัด, ชื่อ UTF-8, ZIP64) ทดสอบกับ Python `zipfile`, fflate, bsdtar, 70,000 รายการ และไฟล์จริง 5 GB · ถ้าล้มกลางทางจะ `res.destroy()` ให้เบราว์เซอร์รายงานว่าดาวน์โหลดล้มเหลว ไม่ใช่ ZIP ที่ดูเหมือนเสร็จแต่ขาด
+- **ข้อจำกัด**: ครั้งละ 1 งานทั้งระบบ (429 ถ้ามีงานอยู่) · throttle plan 10, ticket 6, download 10 ครั้ง/นาที · ไฟล์เกิน 4 MB ส่งเป็นสตรีม ที่เหลืออ่านล่วงหน้าทั้งไฟล์ (lookahead 8) หน่วยความจำจึงคงที่ · **host key ของ SSH เครื่องสาขาไม่ได้ตรวจ** (เหมือนเบอร์โทร)
+- **ขนาด/ความเร็ว (blossom-clinic)**: 16,002 HN, ~443,000 หน้า, ~534 GB บนดิสก์ (รวม trash และ revision เก่า) แต่ส่งออกทั้งสาขาประมาณ 193 GB ความเร็ว ~5.5 MB/s จากเครื่องผู้ใช้ผ่าน VPN และ 16-23 MB/s จาก production ไปเครื่องสาขา ทั้งสาขาจึงใช้เวลา ~7-9 ชั่วโมง ควรแบ่งตามช่วงวันที่ · **Cloudflare** หน้า production: ส่งข้อมูลหลาย GB ผ่านแผนฟรีอาจขัดเงื่อนไขการใช้งาน และมี idle timeout ~100 วินาที (ระบบส่งข้อมูลต่อเนื่องจึงไม่หลุด)
 
 ## ต่างจากของเดิม
 

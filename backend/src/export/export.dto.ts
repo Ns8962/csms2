@@ -126,3 +126,28 @@ export class ExportCourseNamesDto extends ClinicIpDto {
   @IsIn(COURSE_SCOPES, { message: SCOPE_INVALID })
   course_scope?: CourseScope;
 }
+
+/**
+ * Which OPD images to export (plan, ticket and download all use the same choice). `hn` is one or more HNs separated by
+ * space, comma, semicolon or new line; left out it means every patient of the clinic. `date_from` / `date_to`
+ * (yyyy-mm-dd, both included) limit the visit date of the pages; either may be left out.
+ */
+export class OpdImagesDto extends ClinicIpDto {
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString({ message: HN_INVALID })
+  @MaxLength(12_000, { message: HN_INVALID })
+  hn?: string;
+
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString({ message: DATE_INVALID })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: DATE_INVALID })
+  date_from?: string;
+
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString({ message: DATE_INVALID })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: DATE_INVALID })
+  date_to?: string;
+}
