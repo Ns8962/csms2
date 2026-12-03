@@ -102,7 +102,10 @@ const SAMPLE_CONCURRENCY = 16;
 const MAX_MISSING_LISTED = 500;
 const PLAN_QUERY_MS = 120_000;
 /** Exports sending at once. Each holds a few MB of read-ahead files and one SSH session to the clinic; the service has a 350 MB limit. */
-const MAX_PARALLEL = 3;
+const MAX_PARALLEL = 16;
+/** How long the cut of an export into parts is remembered, so every part of one export is cut the same way and the clinic is asked once. */
+const SPLIT_CACHE_MS = 12 * 3_600_000;
+const SPLIT_CACHE_MAX = 20;
 const GB = 1024 ** 3;
 /** An export estimated above this is cut into several ZIP files. */
 const SPLIT_ABOVE_BYTES = 20 * GB;
@@ -189,6 +192,7 @@ export class OpdImagesService {
   private readonly tickets = new Map<string, Ticket>();
   /** The exports sending right now, by what they ask for (see `keyOf`): at most MAX_PARALLEL, and the same one never twice. */
   private readonly active = new Set<string>();
+  private readonly splitCache = new Map<string, { at: number; parts: Array<OpdPart & { after?: unknown; last?: unknown }> }>();
 
   constructor(
     private readonly clinic: ClinicConnectionService,
@@ -232,7 +236,17 @@ export class OpdImagesService {
    * the order the download reads them, and a patient is never split, so a part can be bigger than the average when one
    * patient has very many pages. The plan and every download of a part compute this the same way.
    */
-  private async splitParts(filter: OpdFilter, count: number): Promise<Array<OpdPart & { after?: unknown; last: unknown }>> {
+  private async splitParts(filter: OpdFilter, count: number): Promise<Array<OpdPart & { after?: unknown; last?: unknown }>> {
+    const cacheKey = JSON.stringify([filter.ip, filter.hns, filter.from ?? '', filter.to ?? '', count]);
+    const cached = this.splitCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < SPLIT_CACHE_MS) return cached.parts;
+    const parts = await this.computeParts(filter, count);
+    this.splitCache.set(cacheKey, { at: Date.now(), parts });
+    while (this.splitCache.size > SPLIT_CACHE_MAX) this.splitCache.delete(this.splitCache.keys().next().value as string);
+    return parts;
+  }
+
+  private async computeParts(filter: OpdFilter, count: number): Promise<Array<OpdPart & { after?: unknown; last?: unknown }>> {
     const rows = await this.clinic.run(filter.ip, (db) =>
       db
         .collection(COLLECTIONS.pages)
@@ -264,6 +278,9 @@ export class OpdImagesService {
       }
     }
     if (current) parts.push(current);
+    // The last part has no upper bound, so patients added to the clinic after the plan still land in some part.
+    const final = parts.at(-1);
+    if (final) final.last = undefined;
     return parts;
   }
 

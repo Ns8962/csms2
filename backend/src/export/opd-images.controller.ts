@@ -26,7 +26,7 @@ export class OpdImagesController {
   /** Checks the request and returns the one-time ticket for the download link. */
   @Post('ticket')
   @HttpCode(200)
-  @Throttle({ default: { limit: 6, ttl: 60_000 } })
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   ticket(@Body() dto: OpdImagesDto, @CurrentUser() user: AuthUser, @RequestIp() requestIp: string) {
     return { success: true, ...this.opd.createTicket(dto, { user, requestIp }) };
   }
@@ -34,7 +34,7 @@ export class OpdImagesController {
   /** The ZIP, streamed. Answers with a small page of text (not JSON) when it cannot start: it is shown inside the browser's download frame. */
   @Public()
   @Get('download/:ticket')
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 40, ttl: 60_000 } })
   async download(@Param('ticket') ticket: string, @Res() res: Response): Promise<void> {
     await this.opd.download(ticket, res);
   }
