@@ -871,13 +871,6 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
     }
   }
 
-  /** Starts the next parts not started yet, up to what the server runs at once; stops at the first one it refuses. */
-  const startNext = async (count: number) => {
-    const total = plan.kind === 'ready' ? (plan.plan.parts ?? []).length : 0
-    const todo = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !startedParts.includes(n)).slice(0, count)
-    for (const n of todo) if (!(await start(n))) break
-  }
-
   const ready = plan.kind === 'ready' && plan.key === requestKey ? plan.plan : null
   const bytes = ready?.estimatedBytes ?? 0
   const needsConfirm = bytes >= CONFIRM_BYTES
@@ -1019,16 +1012,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                 </label>
               )}
               {parts.length > 1 ? (
-                <>
-                <button
-                  onClick={() => void startNext(3)}
-                  disabled={busy || ready.busy === true || (needsConfirm && !confirmed) || startedParts.length >= parts.length}
-                  className="mt-4 inline-flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  เริ่ม 3 ส่วนถัดไปพร้อมกัน
-                </button>
-                <ul className="mt-3 space-y-2">
+                <ul className="mt-4 space-y-2">
                   {parts.map((p, i) => {
                     const n = i + 1
                     const done = startedParts.includes(n)
@@ -1061,7 +1045,6 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                     )
                   })}
                 </ul>
-                </>
               ) : (
                 <button
                   onClick={() => void start()}

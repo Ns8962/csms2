@@ -12,6 +12,11 @@ export interface Release {
  */
 export const CHANGELOG: Release[] = [
   {
+    version: 'v1.15',
+    date: '2026-12-03',
+    items: ['Export รูป OPD: ตัดปุ่ม "เริ่ม 3 ส่วนถัดไปพร้อมกัน" ออก กดปุ่มแต่ละส่วน (ส่วนที่ 1, 2, 3 ...) เองได้พร้อมกันไม่เกิน 3 ส่วนเหมือนเดิม'],
+  },
+  {
     version: 'v1.14',
     date: '2026-12-03',
     items: [

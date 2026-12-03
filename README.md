@@ -35,7 +35,7 @@ backend/   NestJS (ESM)
 frontend/  React + Vite + Tailwind 3 + lucide-react
   src/components  IconInput (ช่องกรอกมีไอคอน), PageHeader (หัวข้อหน้า), InfoRow (บรรทัดในการ์ด), ServerStatus, IpPicker
   src/pages       DepositReturn, DepositLost, DepositRemove, DfEdit, ExportData (ไอคอนเมนูข้างกับไอคอนหัวข้อหน้าใช้ตัวเดียวกัน)
-  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.14) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
+  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.15) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
 export/    export-servers.mjs ดึง name,ip จาก AtizDevTool → servers.csv (เฉพาะที่ Enable), servers-all.csv (ทั้งหมด) · ไฟล์ CSV อยู่ใน .gitignore (เป็นรายชื่อโครงสร้างภายใน) สร้างใหม่ในเครื่องด้วยสคริปต์นี้
 ```
 
