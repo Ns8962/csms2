@@ -832,8 +832,8 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
   }
 
   /** `part` (1-based) = one ZIP file of an export that was cut into several; left out = the whole export. */
-  const start = async (part?: number) => {
-    if (busy || plan.kind !== 'ready') return
+  const start = async (part?: number): Promise<boolean> => {
+    if (busy || plan.kind !== 'ready') return false
     setBusy(true)
     setError('')
     setStarted(false)
@@ -842,7 +842,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
       const res = await api<OpdImagesTicketResponse>('/export/opd-images/ticket', { body: { ...body(), ...cut } })
       if (!res.success || !res.ticket) {
         setError(res.message || 'เริ่มดาวน์โหลดไม่สำเร็จ')
-        return
+        return false
       }
       const frame = document.createElement('iframe')
       frame.hidden = true
@@ -853,6 +853,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
         if (text) {
           setError(text.slice(0, 300))
           setStarted(false)
+          if (part !== undefined) setStartedParts((prev) => prev.filter((p) => p !== part))
         }
         frame.remove()
       }
@@ -861,11 +862,20 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
       setTimeout(() => frame.remove(), 120_000)
       setStarted(true)
       if (part !== undefined) setStartedParts((prev) => (prev.includes(part) ? prev : [...prev, part]))
+      return true
     } catch {
       setError('เริ่มดาวน์โหลดไม่สำเร็จ กรุณาลองใหม่')
+      return false
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Starts the next parts not started yet, up to what the server runs at once; stops at the first one it refuses. */
+  const startNext = async (count: number) => {
+    const total = plan.kind === 'ready' ? (plan.plan.parts ?? []).length : 0
+    const todo = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !startedParts.includes(n)).slice(0, count)
+    for (const n of todo) if (!(await start(n))) break
   }
 
   const ready = plan.kind === 'ready' && plan.key === requestKey ? plan.plan : null
@@ -985,7 +995,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                 <p className="mt-3 inline-flex items-start gap-2 text-sm text-yellow-400">
                   <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   ไฟล์ใหญ่เกิน 20 GB จึงแบ่งเป็น {parts.length} ไฟล์ ไฟล์ละประมาณ 5 GB (แบ่งตามผู้ป่วย ผู้ป่วยหนึ่งคนอยู่ในไฟล์เดียว
-                  ขนาดแต่ละไฟล์จึงคลาดเคลื่อนได้) กดดาวน์โหลดทีละไฟล์ ต้องรอให้ไฟล์ก่อนหน้าเสร็จก่อน และเปิดหน้านี้ไว้ระหว่างดาวน์โหลด
+                  ขนาดแต่ละไฟล์จึงคลาดเคลื่อนได้) กดดาวน์โหลดแต่ละส่วนพร้อมกันได้ไม่เกิน 3 ส่วน (ส่วนที่ 4 ต้องรอให้ส่วนใดส่วนหนึ่งเสร็จก่อน) และเปิดหน้านี้ไว้ระหว่างดาวน์โหลด
                   อย่ากด &quot;ตรวจสอบจำนวนรูป&quot; ใหม่ระหว่างทาง เพราะขนาดประมาณการเปลี่ยนได้และจำนวนไฟล์/ขอบเขตของแต่ละไฟล์จะเปลี่ยนตาม
                 </p>
               ) : (
@@ -1009,7 +1019,16 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                 </label>
               )}
               {parts.length > 1 ? (
-                <ul className="mt-4 space-y-2">
+                <>
+                <button
+                  onClick={() => void startNext(3)}
+                  disabled={busy || ready.busy === true || (needsConfirm && !confirmed) || startedParts.length >= parts.length}
+                  className="mt-4 inline-flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  เริ่ม 3 ส่วนถัดไปพร้อมกัน
+                </button>
+                <ul className="mt-3 space-y-2">
                   {parts.map((p, i) => {
                     const n = i + 1
                     const done = startedParts.includes(n)
@@ -1042,6 +1061,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                     )
                   })}
                 </ul>
+                </>
               ) : (
                 <button
                   onClick={() => void start()}

@@ -101,6 +101,8 @@ const SAMPLE_HNS = 40;
 const SAMPLE_CONCURRENCY = 16;
 const MAX_MISSING_LISTED = 500;
 const PLAN_QUERY_MS = 120_000;
+/** Exports sending at once. Each holds a few MB of read-ahead files and one SSH session to the clinic; the service has a 350 MB limit. */
+const MAX_PARALLEL = 3;
 const GB = 1024 ** 3;
 /** An export estimated above this is cut into several ZIP files. */
 const SPLIT_ABOVE_BYTES = 20 * GB;
@@ -185,7 +187,8 @@ function messagePage(res: Response, status: number, message: string): void {
 export class OpdImagesService {
   private readonly logger = new Logger(OpdImagesService.name);
   private readonly tickets = new Map<string, Ticket>();
-  private running = 0;
+  /** The exports sending right now, by what they ask for (see `keyOf`): at most MAX_PARALLEL, and the same one never twice. */
+  private readonly active = new Set<string>();
 
   constructor(
     private readonly clinic: ClinicConnectionService,
@@ -292,7 +295,7 @@ export class OpdImagesService {
         .toArray();
       return { patients: Number(row?.patients ?? 0), pages: Number(row?.pages ?? 0) };
     });
-    const base = { split: 1, parts: [] as OpdPart[], ...counts, estimatedBytes: null, exact: false, sampled: 0, sampledMissing: 0, busy: this.running > 0 };
+    const base = { split: 1, parts: [] as OpdPart[], ...counts, estimatedBytes: null, exact: false, sampled: 0, sampledMissing: 0, busy: this.active.size >= MAX_PARALLEL };
     if (counts.pages === 0) return base;
 
     // Size: measure every file of a small request, otherwise a random sample of pages and scale up.
@@ -357,7 +360,8 @@ export class OpdImagesService {
 
   createTicket(dto: OpdImagesDto, actor: Actor): { ticket: string; expiresInSeconds: number } {
     const filter = this.parse(dto);
-    if (this.running > 0) throw this.busy();
+    if (this.active.size >= MAX_PARALLEL) throw this.busy();
+    if (this.active.has(this.keyOf(filter))) throw this.busy(true);
     const ticket = randomBytes(24).toString('base64url');
     this.tickets.set(ticket, {
       filter,
@@ -368,9 +372,18 @@ export class OpdImagesService {
     return { ticket, expiresInSeconds: TICKET_TTL_MS / 1000 };
   }
 
-  private busy(): HttpException {
+  private keyOf(filter: OpdFilter): string {
+    return JSON.stringify([filter.ip, filter.hns, filter.from ?? '', filter.to ?? '', filter.split ?? 0, filter.part ?? 0]);
+  }
+
+  private busy(same = false): HttpException {
     return new HttpException(
-      { success: false, message: 'ระบบกำลังสร้างไฟล์รูป OPD ให้อีกคนอยู่ กรุณารอให้เสร็จแล้วลองใหม่' },
+      {
+        success: false,
+        message: same
+          ? 'ส่วนนี้กำลังดาวน์โหลดอยู่แล้ว'
+          : `ระบบกำลังสร้างไฟล์รูป OPD ครบ ${MAX_PARALLEL} งานพร้อมกันแล้ว กรุณารอให้งานใดงานหนึ่งเสร็จแล้วลองใหม่`,
+      },
       HttpStatus.TOO_MANY_REQUESTS,
     );
   }
@@ -383,9 +396,12 @@ export class OpdImagesService {
     if (!ticket || ticket.expiresAt <= Date.now()) {
       return messagePage(res, 410, 'ลิงก์ดาวน์โหลดหมดอายุหรือถูกใช้ไปแล้ว กรุณากดดาวน์โหลดจากหน้า Export รูป OPD ใหม่');
     }
-    if (this.running > 0) return messagePage(res, 429, this.busy().message);
+    const key = this.keyOf(ticket.filter);
+    if (this.active.size >= MAX_PARALLEL || this.active.has(key)) {
+      return messagePage(res, 429, this.busy(this.active.has(key)).message);
+    }
 
-    this.running++;
+    this.active.add(key);
     const startedAt = Date.now();
     const stats = { patients: 0, files: 0, bytes: 0, missing: 0, aborted: false, failed: false };
     let session: ClinicSession | undefined;
@@ -497,7 +513,7 @@ export class OpdImagesService {
         messagePage(res, http?.getStatus() ?? 500, ((http?.getResponse() as { message?: string } | undefined)?.message) ?? 'ส่งออกรูป OPD ไม่สำเร็จ กรุณาลองใหม่');
       }
     } finally {
-      this.running--;
+      this.active.delete(key);
       await session?.close();
       // An export that never started sending (nothing to send, folder missing, no connection) is not worth an audit row.
       if (headersSent) await this.record(ticket, stats, startedAt);
