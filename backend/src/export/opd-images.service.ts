@@ -30,9 +30,24 @@ export interface OpdFilter {
   hns: string[];
   from?: string;
   to?: string;
+  /** Asked for part `part` (1-based) of an export cut into `split` ZIP files. */
+  split?: number;
+  part?: number;
+  /** The patients of that part, by `_id`: after `after` (exclusive) up to `last` (inclusive). Set when the download starts. */
+  slice?: { after?: unknown; last: unknown };
+}
+
+/** One ZIP file of a split export: a run of patients (in `_id` order) and what it holds. */
+export interface OpdPart {
+  patients: number;
+  pages: number;
 }
 
 export interface OpdPlan {
+  /** In how many ZIP files the export is cut: 1 unless it is bigger than SPLIT_ABOVE_BYTES. */
+  split: number;
+  /** The files when `split` > 1, in download order (a patient is never cut in two). Empty otherwise. */
+  parts: OpdPart[];
   patients: number;
   pages: number;
   /** Estimated size of the archive in bytes; null when no file could be measured. */
@@ -86,6 +101,11 @@ const SAMPLE_HNS = 40;
 const SAMPLE_CONCURRENCY = 16;
 const MAX_MISSING_LISTED = 500;
 const PLAN_QUERY_MS = 120_000;
+const GB = 1024 ** 3;
+/** An export estimated above this is cut into several ZIP files. */
+const SPLIT_ABOVE_BYTES = 20 * GB;
+/** Size aimed at per ZIP file. Below the 5 GB the user wants because the cut is by page count, so a file can come out a little bigger. */
+const PART_TARGET_BYTES = 4.5 * GB;
 
 /** `$filter` condition: the pages worth exporting (not trashed, with a file path, inside the date range). */
 function wantedPage(from?: string, to?: string): Document {
@@ -198,7 +218,50 @@ export class OpdImagesService {
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
-    return { ip: dto.ip, hns, from: dto.date_from, to: dto.date_to };
+    if ((dto.split === undefined) !== (dto.part === undefined) || (dto.part ?? 0) > (dto.split ?? 0)) {
+      throw new BadRequestException({ success: false, message: 'ส่วนที่ขอไม่ถูกต้อง' });
+    }
+    return { ip: dto.ip, hns, from: dto.date_from, to: dto.date_to, split: dto.split, part: dto.part };
+  }
+
+  /**
+   * Cuts the export into at most `count` runs of patients with about the same number of pages. Patients go in `_id` order,
+   * the order the download reads them, and a patient is never split, so a part can be bigger than the average when one
+   * patient has very many pages. The plan and every download of a part compute this the same way.
+   */
+  private async splitParts(filter: OpdFilter, count: number): Promise<Array<OpdPart & { after?: unknown; last: unknown }>> {
+    const rows = await this.clinic.run(filter.ip, (db) =>
+      db
+        .collection(COLLECTIONS.pages)
+        .aggregate(
+          [
+            { $match: this.hnMatch(filter) },
+            { $project: { n: { $size: pagesOf(filter.from, filter.to) } } },
+            { $match: { n: { $gt: 0 } } },
+            { $sort: { _id: 1 } },
+          ],
+          { maxTimeMS: PLAN_QUERY_MS },
+        )
+        .toArray(),
+    );
+    const total = rows.reduce((a, r) => a + Number(r.n), 0);
+    const target = Math.ceil(total / count);
+    const parts: Array<OpdPart & { after?: unknown; last: unknown }> = [];
+    let current: (OpdPart & { after?: unknown; last: unknown }) | null = null;
+    let previousLast: unknown;
+    for (const r of rows) {
+      current ??= { patients: 0, pages: 0, after: previousLast, last: r._id };
+      current.patients++;
+      current.pages += Number(r.n);
+      current.last = r._id;
+      if (current.pages >= target && parts.length < count - 1) {
+        parts.push(current);
+        previousLast = current.last;
+        current = null;
+      }
+    }
+    if (current) parts.push(current);
+    return parts;
   }
 
   private hnMatch(filter: OpdFilter): Document {
@@ -229,7 +292,7 @@ export class OpdImagesService {
         .toArray();
       return { patients: Number(row?.patients ?? 0), pages: Number(row?.pages ?? 0) };
     });
-    const base = { ...counts, estimatedBytes: null, exact: false, sampled: 0, sampledMissing: 0, busy: this.running > 0 };
+    const base = { split: 1, parts: [] as OpdPart[], ...counts, estimatedBytes: null, exact: false, sampled: 0, sampledMissing: 0, busy: this.running > 0 };
     if (counts.pages === 0) return base;
 
     // Size: measure every file of a small request, otherwise a random sample of pages and scale up.
@@ -277,7 +340,14 @@ export class OpdImagesService {
       const total = found.reduce((a, b) => a + b, 0);
       const estimatedBytes =
         found.length === 0 ? null : rows.exact ? total : Math.round((total / found.length) * counts.pages);
-      return { ...base, estimatedBytes, exact: rows.exact, sampled: sizes.length, sampledMissing: sizes.length - found.length };
+      const result = { ...base, estimatedBytes, exact: rows.exact, sampled: sizes.length, sampledMissing: sizes.length - found.length };
+      if (estimatedBytes !== null && estimatedBytes > SPLIT_ABOVE_BYTES) {
+        const wanted = Math.min(400, Math.ceil(estimatedBytes / PART_TARGET_BYTES));
+        const parts = await this.splitParts(filter, wanted);
+        // `split` is the number the download must be asked with (the cut depends on it), not parts.length, which can be smaller.
+        if (parts.length > 1) return { ...result, split: wanted, parts: parts.map(({ patients, pages }) => ({ patients, pages })) };
+      }
+      return result;
     } finally {
       await session.close();
     }
@@ -322,12 +392,17 @@ export class OpdImagesService {
     let headersSent = false;
     try {
       session = await this.files.open(ticket.filter.ip, { keepAlive: true });
-      const { filter } = ticket;
+      let filter = ticket.filter;
       const root = this.files.imageRoot;
       if (!(await session.isDirectory(`${root}/mris_images/page`))) {
         return messagePage(res, 404, 'ไม่พบโฟลเดอร์รูป OPD บนเครื่องสาขานี้');
       }
       const folders = await this.loadFolders(session);
+      if (filter.split !== undefined && filter.part !== undefined) {
+        const part = (await this.splitParts(filter, filter.split))[filter.part - 1];
+        if (!part) return messagePage(res, 404, 'ไม่พบรูปในส่วนที่ขอ ข้อมูลอาจเปลี่ยนไป กรุณากด "ตรวจสอบจำนวนรูป" ใหม่');
+        filter = { ...filter, slice: { after: part.after, last: part.last } };
+      }
 
       let clientGone = false;
       res.on('close', () => {
@@ -435,7 +510,9 @@ export class OpdImagesService {
     const hn =
       filter.hns.length === 0 ? '' : filter.hns.length === 1 ? `_HN-${(filter.hns[0] as string).replace(/[^\w.-]/g, '_').slice(0, 30)}` : `_HN-${filter.hns.length}patients`;
     const dates = filter.from || filter.to ? `_${filter.from ?? 'start'}_to_${filter.to ?? 'end'}` : '';
-    return `OPD-images_${filter.ip.replace(/[^\w.-]/g, '_')}${hn}${dates}_${thaiDay(new Date())}.zip`;
+    const pad = (n: number) => String(n).padStart(String(filter.split ?? 1).length, '0');
+    const part = filter.part !== undefined && filter.split !== undefined ? `_part-${pad(filter.part)}-of-${filter.split}` : '';
+    return `OPD-images_${filter.ip.replace(/[^\w.-]/g, '_')}${hn}${dates}_${thaiDay(new Date())}${part}.zip`;
   }
 
   /** Doctype code -> folder from the clinic's MySQL; without it every folder is named by its code. */
@@ -458,14 +535,22 @@ export class OpdImagesService {
     root: string,
     stats: { patients: number; missing: number },
   ): AsyncGenerator<Job> {
-    let after: unknown;
+    let after: unknown = filter.slice?.after;
+    const last = filter.slice?.last;
     for (;;) {
       const batch = await this.clinic.run(filter.ip, (db) =>
         db
           .collection(COLLECTIONS.pages)
           .aggregate(
             [
-              { $match: { ...this.hnMatch(filter), ...(after === undefined ? {} : { _id: { $gt: after } }) } },
+              {
+                $match: {
+                  ...this.hnMatch(filter),
+                  ...(after === undefined && last === undefined
+                    ? {}
+                    : { _id: { ...(after === undefined ? {} : { $gt: after }), ...(last === undefined ? {} : { $lte: last }) } }),
+                },
+              },
               { $sort: { _id: 1 } },
               { $limit: HN_BATCH },
               { $project: { hn: 1, pages: slimPagesOf(filter.from, filter.to) } },
@@ -555,6 +640,9 @@ export class OpdImagesService {
     lines.push(`เครื่องสาขา: ${filter.ip}`);
     lines.push(`ผู้ป่วย: ${filter.hns.length === 0 ? 'ทุกคน' : `${filter.hns.length} HN ที่ระบุ`}`);
     lines.push(`ช่วงวันที่เอกสาร: ${filter.from || filter.to ? `${filter.from ?? 'ต้น'} ถึง ${filter.to ?? 'ล่าสุด'}` : 'ทั้งหมด'}`);
+    if (filter.part !== undefined && filter.split !== undefined) {
+      lines.push(`ไฟล์นี้เป็นส่วนที่ ${filter.part} จาก ${filter.split} (แบ่งตามผู้ป่วย ผู้ป่วยหนึ่งคนอยู่ในส่วนเดียวเท่านั้น)`);
+    }
     lines.push('ใช้รูปฉบับล่าสุดของแต่ละหน้า เหมือนหน้าระบบ DreaseV2 และไม่รวมหน้าที่อยู่ในถังขยะ (trash)');
     lines.push('');
     lines.push(`ผู้ป่วยที่มีรูป: ${stats.patients}`);
@@ -597,6 +685,8 @@ export class OpdImagesService {
         hn_filter_count: filter.hns.length,
         date_from: filter.from ?? null,
         date_to: filter.to ?? null,
+        part: filter.part ?? null,
+        split: filter.split ?? null,
         patients: stats.patients,
         files: stats.files,
         bytes: stats.bytes,

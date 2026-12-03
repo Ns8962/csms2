@@ -786,6 +786,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [started, setStarted] = useState(false)
+  const [startedParts, setStartedParts] = useState<number[]>([]) // parts (1-based) whose download was started
   const [error, setError] = useState('')
   const planRequest = useRef(0)
 
@@ -793,6 +794,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
   const body = () => ({ ip, hn, date_from: from || undefined, date_to: to || undefined })
 
   const reset = () => {
+    setStartedParts([])
     planRequest.current++
     setPlan({ kind: 'idle' })
     setConfirmed(false)
@@ -829,13 +831,15 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
     if (request === planRequest.current) setPlan(next)
   }
 
-  const start = async () => {
+  /** `part` (1-based) = one ZIP file of an export that was cut into several; left out = the whole export. */
+  const start = async (part?: number) => {
     if (busy || plan.kind !== 'ready') return
     setBusy(true)
     setError('')
     setStarted(false)
     try {
-      const res = await api<OpdImagesTicketResponse>('/export/opd-images/ticket', { body: body() })
+      const cut = part === undefined ? {} : { split: plan.plan.split, part }
+      const res = await api<OpdImagesTicketResponse>('/export/opd-images/ticket', { body: { ...body(), ...cut } })
       if (!res.success || !res.ticket) {
         setError(res.message || 'เริ่มดาวน์โหลดไม่สำเร็จ')
         return
@@ -856,6 +860,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
       document.body.appendChild(frame)
       setTimeout(() => frame.remove(), 120_000)
       setStarted(true)
+      if (part !== undefined) setStartedParts((prev) => (prev.includes(part) ? prev : [...prev, part]))
     } catch {
       setError('เริ่มดาวน์โหลดไม่สำเร็จ กรุณาลองใหม่')
     } finally {
@@ -867,6 +872,7 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
   const bytes = ready?.estimatedBytes ?? 0
   const needsConfirm = bytes >= CONFIRM_BYTES
   const noPages = ready !== null && (ready.pages ?? 0) === 0
+  const parts = ready?.parts ?? []
 
   return (
     <div className="p-4">
@@ -975,12 +981,21 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                   ตอนนี้มีคนกำลังสร้างไฟล์รูป OPD อยู่ ต้องรอให้เสร็จก่อนจึงเริ่มได้
                 </p>
               )}
-              {bytes >= WARN_BYTES && (
+              {parts.length > 1 ? (
                 <p className="mt-3 inline-flex items-start gap-2 text-sm text-yellow-400">
                   <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  ไฟล์ใหญ่ ใช้เวลานานหลายชั่วโมงและต้องเปิดหน้านี้ค้างไว้ ถ้าหลุดต้องเริ่มใหม่ทั้งหมด
-                  แนะนำให้แบ่งดาวน์โหลดเป็นช่วงวันที่ หรือเป็นกลุ่ม HN และเช็คพื้นที่ว่างในเครื่องก่อน
+                  ไฟล์ใหญ่เกิน 20 GB จึงแบ่งเป็น {parts.length} ไฟล์ ไฟล์ละประมาณ 5 GB (แบ่งตามผู้ป่วย ผู้ป่วยหนึ่งคนอยู่ในไฟล์เดียว
+                  ขนาดแต่ละไฟล์จึงคลาดเคลื่อนได้) กดดาวน์โหลดทีละไฟล์ ต้องรอให้ไฟล์ก่อนหน้าเสร็จก่อน และเปิดหน้านี้ไว้ระหว่างดาวน์โหลด
+                  อย่ากด &quot;ตรวจสอบจำนวนรูป&quot; ใหม่ระหว่างทาง เพราะขนาดประมาณการเปลี่ยนได้และจำนวนไฟล์/ขอบเขตของแต่ละไฟล์จะเปลี่ยนตาม
                 </p>
+              ) : (
+                bytes >= WARN_BYTES && (
+                  <p className="mt-3 inline-flex items-start gap-2 text-sm text-yellow-400">
+                    <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    ไฟล์ใหญ่ ใช้เวลานานและต้องเปิดหน้านี้ค้างไว้ ถ้าหลุดต้องเริ่มใหม่ทั้งหมด
+                    แนะนำให้เช็คพื้นที่ว่างในเครื่องก่อน
+                  </p>
+                )
               )}
               {needsConfirm && (
                 <label className="mt-3 flex items-start gap-2 text-sm text-gray-300">
@@ -990,21 +1005,57 @@ function ExportOpdImages({ onBack }: { onBack: () => void }) {
                     onChange={(e) => setConfirmed(e.target.checked)}
                     className="mt-1"
                   />
-                  ฉันเข้าใจว่าไฟล์ใหญ่มาก ({humanSize(bytes)}) และต้องการดาวน์โหลดต่อ
+                  ฉันเข้าใจว่าข้อมูลทั้งหมดใหญ่มาก ({humanSize(bytes)}) และต้องการดาวน์โหลดต่อ
                 </label>
               )}
-              <button
-                onClick={() => void start()}
-                disabled={busy || ready.busy === true || (needsConfirm && !confirmed)}
-                className="mt-4 inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
-              >
-                {busy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                )}
-                ดาวน์โหลด ZIP
-              </button>
+              {parts.length > 1 ? (
+                <ul className="mt-4 space-y-2">
+                  {parts.map((p, i) => {
+                    const n = i + 1
+                    const done = startedParts.includes(n)
+                    const share = ready.pages ? p.pages / ready.pages : 0
+                    return (
+                      <li key={n} className="flex flex-wrap items-center gap-3">
+                        <button
+                          onClick={() => void start(n)}
+                          disabled={busy || ready.busy === true || (needsConfirm && !confirmed)}
+                          className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-4 w-4" aria-hidden="true" />
+                          )}
+                          ส่วนที่ {n}/{parts.length}
+                        </button>
+                        <span className="text-sm text-gray-400">
+                          {p.patients.toLocaleString('en-US')} คน · {p.pages.toLocaleString('en-US')} รูป
+                          {ready.estimatedBytes != null && ` · ประมาณ ${humanSize(ready.estimatedBytes * share)}`}
+                        </span>
+                        {done && (
+                          <span className="inline-flex items-center gap-1 text-sm text-green-400">
+                            <CircleCheck className="h-4 w-4" aria-hidden="true" />
+                            เริ่มแล้ว
+                          </span>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : (
+                <button
+                  onClick={() => void start()}
+                  disabled={busy || ready.busy === true || (needsConfirm && !confirmed)}
+                  className="mt-4 inline-flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  ดาวน์โหลด ZIP
+                </button>
+              )}
             </div>
           )}
         </>

@@ -3,11 +3,14 @@ import {
   ArrayMaxSize,
   IsArray,
   IsIn,
+  IsInt,
   IsObject,
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { ClinicIpDto } from '../clinic/clinic-ip.dto.js';
@@ -150,4 +153,17 @@ export class OpdImagesDto extends ClinicIpDto {
   @IsString({ message: DATE_INVALID })
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: DATE_INVALID })
   date_to?: string;
+
+  /** Ticket only: the export is cut into this many ZIP parts (the plan said how many) and `part` (1-based) is the one wanted. */
+  @IsOptional()
+  @IsInt({ message: 'จำนวนส่วนไม่ถูกต้อง' })
+  @Min(1, { message: 'จำนวนส่วนไม่ถูกต้อง' })
+  @Max(400, { message: 'จำนวนส่วนไม่ถูกต้อง' })
+  split?: number;
+
+  @IsOptional()
+  @IsInt({ message: 'ส่วนที่ขอไม่ถูกต้อง' })
+  @Min(1, { message: 'ส่วนที่ขอไม่ถูกต้อง' })
+  @Max(400, { message: 'ส่วนที่ขอไม่ถูกต้อง' })
+  part?: number;
 }

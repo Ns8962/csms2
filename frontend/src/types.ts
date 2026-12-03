@@ -55,6 +55,10 @@ export interface OpdImagesPlanResponse extends BasicResponse {
   sampledMissing?: number
   /** Another image export is running; a new one would be refused. */
   busy?: boolean
+  /** Number to send back with `part` when the export is cut into several ZIP files (1 = not cut). */
+  split?: number
+  /** The ZIP files when cut, in download order. Empty when the export is one file. */
+  parts?: { patients: number; pages: number }[]
 }
 
 export interface OpdImagesTicketResponse extends BasicResponse {
