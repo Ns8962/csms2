@@ -41,7 +41,7 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsNotEmpty()
-  JWT_EXPIRES_IN = '8h';
+  JWT_EXPIRES_IN = '1d';
 
   /** Comma-separated usernames created on boot when missing (all share SEED_PASSWORD). */
   @IsOptional()

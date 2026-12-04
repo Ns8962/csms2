@@ -3,11 +3,27 @@ import type { BasicResponse } from './types.ts'
 const API_BASE: string = import.meta.env.VITE_API_BASE ?? '/api'
 const TOKEN_KEY = 'csms2_token'
 
-/** JWT kept in sessionStorage: survives a page refresh, cleared when the browser closes. */
+/**
+ * JWT kept in localStorage: survives a page refresh and closing the browser, until the token itself expires (the server
+ * issues it for JWT_EXPIRES_IN, 1 day) or the user logs out. Shared by every tab of the browser.
+ * A token left in sessionStorage by an older version is moved over, so nobody has to log in again after the update.
+ */
 export const session = {
-  token: () => sessionStorage.getItem(TOKEN_KEY),
-  save: (token: string) => sessionStorage.setItem(TOKEN_KEY, token),
-  clear: () => sessionStorage.removeItem(TOKEN_KEY),
+  token: () => {
+    const kept = localStorage.getItem(TOKEN_KEY)
+    if (kept) return kept
+    const old = sessionStorage.getItem(TOKEN_KEY)
+    if (old) {
+      localStorage.setItem(TOKEN_KEY, old)
+      sessionStorage.removeItem(TOKEN_KEY)
+    }
+    return old
+  },
+  save: (token: string) => localStorage.setItem(TOKEN_KEY, token),
+  clear: () => {
+    localStorage.removeItem(TOKEN_KEY)
+    sessionStorage.removeItem(TOKEN_KEY)
+  },
 }
 
 let unauthorizedHandler: (() => void) | null = null

@@ -35,7 +35,7 @@ backend/   NestJS (ESM)
 frontend/  React + Vite + Tailwind 3 + lucide-react
   src/components  IconInput (ช่องกรอกมีไอคอน), PageHeader (หัวข้อหน้า), InfoRow (บรรทัดในการ์ด), ServerStatus, IpPicker
   src/pages       DepositReturn, DepositLost, DepositRemove, DfEdit, ExportData (ไอคอนเมนูข้างกับไอคอนหัวข้อหน้าใช้ตัวเดียวกัน)
-  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.16) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
+  src/changelog.ts  ข้อความในป้าย "Update vX" และหน้าต่างประกาศ (ปัจจุบัน v1.17) · ออกเวอร์ชันใหม่: เพิ่มรายการไว้บนสุด แล้วแก้ version ใน package.json ของ backend และ frontend (`npm version X.Y.0 --no-git-tag-version`)
 export/    export-servers.mjs ดึง name,ip จาก AtizDevTool → servers.csv (เฉพาะที่ Enable), servers-all.csv (ทั้งหมด) · ไฟล์ CSV อยู่ใน .gitignore (เป็นรายชื่อโครงสร้างภายใน) สร้างใหม่ในเครื่องด้วยสคริปต์นี้
 ```
 
@@ -213,7 +213,7 @@ body `{ ip, from, to }` (`from`/`to` = `yyyy-mm-dd`) ตอบเป็นไฟ
 
 ## ต่างจากของเดิม
 
-- รหัสผ่านตรวจที่ server (bcrypt + JWT 8 ชม. เก็บใน sessionStorage) และจำกัด login 10 ครั้ง/นาที · เดิมรหัสผ่านอยู่ใน JS ให้ทุกคนเห็น
+- รหัสผ่านตรวจที่ server (bcrypt + JWT 1 วัน (v1.17; ค่า JWT_EXPIRES_IN) เก็บใน localStorage จึงไม่ต้อง login ใหม่แม้ปิดเบราว์เซอร์ จนกว่า token จะหมดอายุหรือกดออกจากระบบ · token เก่าใน sessionStorage ถูกย้ายให้อัตโนมัติ) และจำกัด login 10 ครั้ง/นาที · เดิมรหัสผ่านอยู่ใน JS ให้ทุกคนเห็น
 - ทุก API ต้องมี token · เดิมใครก็เรียก `/delete-deposit`, `/update` ได้จากอินเทอร์เน็ต
 - ทุก request ส่ง `ip` ไปเอง · เดิม server จำ connection เดียวร่วมกันทุกคน ถ้า CS สองคนทำคนละสาขาพร้อมกันจะค้นข้อมูลผิดสาขา
 - เปลี่ยน IP แล้วต้องกด Check ใหม่ และผลค้นหาเดิมถูกล้าง
